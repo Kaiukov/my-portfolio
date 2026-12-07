@@ -590,7 +590,10 @@ $$;
 -- FIFO cost basis: computes realized/unrealized gain and cost basis for non-cash assets.
 -- Processes BUY/SELL transactions in chronological order (date, then id).
 -- BUY and STAKING_REWARD create lots; BUY includes fees, STAKING_REWARD has zero basis.
--- WRAP transfers source lot basis into the target asset with no realized gain.
+-- WRAP/UNWRAP transfer source lot basis within one asset, with no realized gain.
+-- EXCHANGE_FROM/EXCHANGE_TO legs of one exchange_group_id are processed atomically:
+-- the source lots are consumed and their cost is moved to the target lots (pro-rata by
+-- target quantity), so a non-taxable swap keeps the cost basis across assets.
 -- SELL consumes oldest lots first (FIFO); realized gain = proceeds - cost of consumed units.
 -- All values in USD; trades in non-USD currencies are FX-converted via cash_amount_to_usd_sql.
 DROP FUNCTION IF EXISTS portfolio_fifo_metrics_sql(DATE);
@@ -615,8 +618,10 @@ DECLARE
     v_consume          DOUBLE PRECISION;
     v_cost_consumed    DOUBLE PRECISION;
     v_proceeds_share   DOUBLE PRECISION;
+    v_exchange_target_qty DOUBLE PRECISION;
     lot_rec            RECORD;
     tx                 RECORD;
+    leg                RECORD;
 BEGIN
     v_cost_basis := 0;
     v_realized_gain := 0;
@@ -638,16 +643,33 @@ BEGIN
     CREATE INDEX IF NOT EXISTS idx_fifo_lots_asset ON fifo_lots (asset, id);
 
     FOR tx IN
-        SELECT t.id, t.date, t.asset, upper(t.action) AS action,
-               t.quantity, t.price, t.fees,
-               COALESCE(NULLIF(t.currency, ''), 'USD') AS currency,
-               COALESCE(NULLIF(t.fee_currency, ''), NULLIF(t.currency, ''), 'USD') AS fee_currency,
-               t.exchange_group_id
-        FROM transactions t
-        WHERE upper(t.action) IN ('BUY', 'SELL', 'SPLIT', 'STAKING_REWARD', 'WRAP', 'UNWRAP')
-          AND NOT is_cash_like_sql(t.asset)
-          AND t.date <= p_as_of_date
-        ORDER BY t.date ASC, t.id ASC
+        SELECT e.id, e.date, e.asset, e.action, e.quantity, e.price, e.fees,
+               e.currency, e.fee_currency, e.exchange_group_id, e.group_key
+        FROM (
+            SELECT t.id, t.date, t.asset, upper(t.action) AS action,
+                   t.quantity, t.price, t.fees,
+                   COALESCE(NULLIF(t.currency, ''), 'USD') AS currency,
+                   COALESCE(NULLIF(t.fee_currency, ''), NULLIF(t.currency, ''), 'USD') AS fee_currency,
+                   t.exchange_group_id,
+                   NULL::TEXT AS group_key
+            FROM transactions t
+            WHERE upper(t.action) IN ('BUY', 'SELL', 'SPLIT', 'STAKING_REWARD', 'WRAP', 'UNWRAP')
+              AND NOT is_cash_like_sql(t.asset)
+              AND t.date <= p_as_of_date
+            UNION ALL
+            -- One event per exchange group so both legs are applied atomically at the
+            -- position of the earliest leg, regardless of how the rows were inserted.
+            SELECT MIN(t.id), MIN(t.date), NULL::TEXT, 'EXCHANGE'::TEXT,
+                   NULL::DOUBLE PRECISION, NULL::DOUBLE PRECISION, NULL::DOUBLE PRECISION,
+                   NULL::TEXT, NULL::TEXT, NULL::TEXT,
+                   COALESCE(t.exchange_group_id, t.id::TEXT)
+            FROM transactions t
+            WHERE upper(t.action) IN ('EXCHANGE_TO', 'EXCHANGE_FROM')
+              AND NOT is_cash_like_sql(t.asset)
+              AND t.date <= p_as_of_date
+            GROUP BY COALESCE(t.exchange_group_id, t.id::TEXT)
+        ) e
+        ORDER BY e.date ASC, e.id ASC
     LOOP
         IF tx.action IN ('BUY', 'STAKING_REWARD') THEN
             v_lot_cost := cash_amount_to_usd_sql(tx.currency, tx.quantity * COALESCE(tx.price, 0), tx.date)
@@ -710,7 +732,7 @@ BEGIN
             INSERT INTO fifo_wrap_lots (exchange_group_id, transferred_cost_usd)
             VALUES (COALESCE(tx.exchange_group_id, tx.id::TEXT), v_transfer_cost)
             ON CONFLICT (exchange_group_id)
-            DO UPDATE SET transferred_cost_usd = EXCLUDED.transferred_cost_usd;
+            DO UPDATE SET transferred_cost_usd = fifo_wrap_lots.transferred_cost_usd + EXCLUDED.transferred_cost_usd;
         ELSIF tx.action = 'UNWRAP' THEN
             SELECT COALESCE(transferred_cost_usd, 0)
             INTO v_transfer_cost
@@ -733,6 +755,74 @@ BEGIN
                                 THEN unit_cost_usd / tx.quantity
                                 ELSE unit_cost_usd END
             WHERE asset = tx.asset AND remaining_qty > 0;
+        ELSIF tx.action = 'EXCHANGE' THEN
+            -- Source legs: consume lots and pool their USD cost.
+            v_transfer_cost := 0;
+
+            FOR leg IN
+                SELECT t.asset, ABS(t.quantity) AS qty
+                FROM transactions t
+                WHERE COALESCE(t.exchange_group_id, t.id::TEXT) = tx.group_key
+                  AND upper(t.action) = 'EXCHANGE_FROM'
+                  AND NOT is_cash_like_sql(t.asset)
+                  AND t.date <= p_as_of_date
+                ORDER BY t.date ASC, t.id ASC
+            LOOP
+                v_sell_qty := leg.qty;
+
+                FOR lot_rec IN
+                    SELECT id, remaining_qty, unit_cost_usd
+                    FROM fifo_lots
+                    WHERE asset = leg.asset AND remaining_qty > 0
+                    ORDER BY id ASC
+                LOOP
+                    EXIT WHEN v_sell_qty <= 0;
+
+                    v_consume := LEAST(lot_rec.remaining_qty, v_sell_qty);
+                    v_transfer_cost := v_transfer_cost + v_consume * lot_rec.unit_cost_usd;
+
+                    UPDATE fifo_lots
+                    SET remaining_qty = remaining_qty - v_consume
+                    WHERE id = lot_rec.id;
+
+                    v_sell_qty := v_sell_qty - v_consume;
+                END LOOP;
+            END LOOP;
+
+            INSERT INTO fifo_wrap_lots (exchange_group_id, transferred_cost_usd)
+            VALUES (tx.group_key, v_transfer_cost)
+            ON CONFLICT (exchange_group_id)
+            DO UPDATE SET transferred_cost_usd = fifo_wrap_lots.transferred_cost_usd + EXCLUDED.transferred_cost_usd;
+
+            -- Target legs: receive the pooled cost pro-rata by quantity, so the
+            -- swap is cost-neutral and the gain only appears as unrealized P/L.
+            SELECT COALESCE(SUM(ABS(t.quantity)), 0)
+            INTO v_exchange_target_qty
+            FROM transactions t
+            WHERE COALESCE(t.exchange_group_id, t.id::TEXT) = tx.group_key
+              AND upper(t.action) = 'EXCHANGE_TO'
+              AND NOT is_cash_like_sql(t.asset)
+              AND t.date <= p_as_of_date;
+
+            FOR leg IN
+                SELECT t.asset, ABS(t.quantity) AS qty
+                FROM transactions t
+                WHERE COALESCE(t.exchange_group_id, t.id::TEXT) = tx.group_key
+                  AND upper(t.action) = 'EXCHANGE_TO'
+                  AND NOT is_cash_like_sql(t.asset)
+                  AND t.date <= p_as_of_date
+                ORDER BY t.date ASC, t.id ASC
+            LOOP
+                INSERT INTO fifo_lots (asset, remaining_qty, unit_cost_usd)
+                VALUES (
+                    leg.asset,
+                    leg.qty,
+                    CASE WHEN v_exchange_target_qty > 0
+                         THEN v_transfer_cost / v_exchange_target_qty
+                         ELSE 0
+                    END
+                );
+            END LOOP;
         END IF;
     END LOOP;
 
@@ -876,6 +966,11 @@ AS $$
             END AS cash_asset
         FROM transactions t
         WHERE t.date <= p_as_of_date
+          -- A non-cash EXCHANGE_* leg is an asset-to-asset swap: it moves holdings,
+          -- never cash. Left in, the ELSE branch would key it to the asset's quote
+          -- currency and add its unit quantity to that cash bucket.
+          AND NOT (upper(t.action) IN ('EXCHANGE_TO', 'EXCHANGE_FROM')
+                   AND NOT is_cash_like_sql(t.asset))
     ),
     trade_cash AS (
         SELECT
@@ -2476,8 +2571,10 @@ DECLARE
     v_cost_consumed  DOUBLE PRECISION;
     v_proceeds_share DOUBLE PRECISION;
     v_realized       DOUBLE PRECISION;
+    v_exchange_target_qty DOUBLE PRECISION;
     lot_rec          RECORD;
     tx               RECORD;
+    leg              RECORD;
 BEGIN
     DROP TABLE IF EXISTS fifo_lots_detail;
     CREATE TEMP TABLE fifo_lots_detail (
@@ -2498,16 +2595,32 @@ BEGIN
     CREATE INDEX IF NOT EXISTS idx_fifo_lots_detail_asset ON fifo_lots_detail (asset, id);
 
     FOR tx IN
-        SELECT t.id, t.date, t.asset, upper(t.action) AS action,
-               t.quantity, t.price, t.fees,
-               COALESCE(NULLIF(t.currency, ''), 'USD') AS currency,
-               COALESCE(NULLIF(t.fee_currency, ''), NULLIF(t.currency, ''), 'USD') AS fee_currency,
-               t.exchange_group_id
-        FROM transactions t
-        WHERE upper(t.action) IN ('BUY', 'SELL', 'SPLIT', 'STAKING_REWARD', 'WRAP', 'UNWRAP')
-          AND NOT is_cash_like_sql(t.asset)
-          AND t.date <= p_to_date
-        ORDER BY t.date ASC, t.id ASC
+        SELECT e.id, e.date, e.asset, e.action, e.quantity, e.price, e.fees,
+               e.currency, e.fee_currency, e.exchange_group_id, e.group_key
+        FROM (
+            SELECT t.id, t.date, t.asset, upper(t.action) AS action,
+                   t.quantity, t.price, t.fees,
+                   COALESCE(NULLIF(t.currency, ''), 'USD') AS currency,
+                   COALESCE(NULLIF(t.fee_currency, ''), NULLIF(t.currency, ''), 'USD') AS fee_currency,
+                   t.exchange_group_id,
+                   NULL::TEXT AS group_key
+            FROM transactions t
+            WHERE upper(t.action) IN ('BUY', 'SELL', 'SPLIT', 'STAKING_REWARD', 'WRAP', 'UNWRAP')
+              AND NOT is_cash_like_sql(t.asset)
+              AND t.date <= p_to_date
+            UNION ALL
+            -- Atomic exchange group, same convention as portfolio_fifo_metrics_sql.
+            SELECT MIN(t.id), MIN(t.date), NULL::TEXT, 'EXCHANGE'::TEXT,
+                   NULL::DOUBLE PRECISION, NULL::DOUBLE PRECISION, NULL::DOUBLE PRECISION,
+                   NULL::TEXT, NULL::TEXT, NULL::TEXT,
+                   COALESCE(t.exchange_group_id, t.id::TEXT)
+            FROM transactions t
+            WHERE upper(t.action) IN ('EXCHANGE_TO', 'EXCHANGE_FROM')
+              AND NOT is_cash_like_sql(t.asset)
+              AND t.date <= p_to_date
+            GROUP BY COALESCE(t.exchange_group_id, t.id::TEXT)
+        ) e
+        ORDER BY e.date ASC, e.id ASC
     LOOP
         IF tx.action IN ('BUY', 'STAKING_REWARD') THEN
             v_lot_cost := cash_amount_to_usd_sql(tx.currency, tx.quantity * COALESCE(tx.price, 0), tx.date)
@@ -2586,7 +2699,7 @@ BEGIN
             INSERT INTO fifo_wrap_lots_detail (exchange_group_id, transferred_cost_usd)
             VALUES (COALESCE(tx.exchange_group_id, tx.id::TEXT), v_transfer_cost)
             ON CONFLICT (exchange_group_id)
-            DO UPDATE SET transferred_cost_usd = EXCLUDED.transferred_cost_usd;
+            DO UPDATE SET transferred_cost_usd = fifo_wrap_lots_detail.transferred_cost_usd + EXCLUDED.transferred_cost_usd;
         ELSIF tx.action = 'UNWRAP' THEN
             SELECT COALESCE(transferred_cost_usd, 0)
             INTO v_transfer_cost
@@ -2611,6 +2724,75 @@ BEGIN
                                 THEN f.unit_cost_usd / tx.quantity
                                 ELSE f.unit_cost_usd END
             WHERE f.asset = tx.asset AND f.remaining_qty > 0;
+        ELSIF tx.action = 'EXCHANGE' THEN
+            -- Same atomic cost-transfer rule as portfolio_fifo_metrics_sql, expressed
+            -- with the detail lots so realized-gain reports share one cost model.
+            v_transfer_cost := 0;
+
+            FOR leg IN
+                SELECT t.id, t.date, t.asset, ABS(t.quantity) AS qty
+                FROM transactions t
+                WHERE COALESCE(t.exchange_group_id, t.id::TEXT) = tx.group_key
+                  AND upper(t.action) = 'EXCHANGE_FROM'
+                  AND NOT is_cash_like_sql(t.asset)
+                  AND t.date <= p_to_date
+                ORDER BY t.date ASC, t.id ASC
+            LOOP
+                v_sell_qty := leg.qty;
+
+                FOR lot_rec IN
+                    SELECT f.id, f.remaining_qty, f.unit_cost_usd, f.buy_id, f.buy_date
+                    FROM fifo_lots_detail f
+                    WHERE f.asset = leg.asset AND f.remaining_qty > 0
+                    ORDER BY f.id ASC
+                LOOP
+                    EXIT WHEN v_sell_qty <= 0;
+
+                    v_consume := LEAST(lot_rec.remaining_qty, v_sell_qty);
+                    v_transfer_cost := v_transfer_cost + v_consume * lot_rec.unit_cost_usd;
+
+                    UPDATE fifo_lots_detail f
+                    SET remaining_qty = f.remaining_qty - v_consume
+                    WHERE f.id = lot_rec.id;
+
+                    v_sell_qty := v_sell_qty - v_consume;
+                END LOOP;
+            END LOOP;
+
+            INSERT INTO fifo_wrap_lots_detail (exchange_group_id, transferred_cost_usd)
+            VALUES (tx.group_key, v_transfer_cost)
+            ON CONFLICT (exchange_group_id)
+            DO UPDATE SET transferred_cost_usd = fifo_wrap_lots_detail.transferred_cost_usd + EXCLUDED.transferred_cost_usd;
+
+            SELECT COALESCE(SUM(ABS(t.quantity)), 0)
+            INTO v_exchange_target_qty
+            FROM transactions t
+            WHERE COALESCE(t.exchange_group_id, t.id::TEXT) = tx.group_key
+              AND upper(t.action) = 'EXCHANGE_TO'
+              AND NOT is_cash_like_sql(t.asset)
+              AND t.date <= p_to_date;
+
+            FOR leg IN
+                SELECT t.id, t.date, t.asset, ABS(t.quantity) AS qty
+                FROM transactions t
+                WHERE COALESCE(t.exchange_group_id, t.id::TEXT) = tx.group_key
+                  AND upper(t.action) = 'EXCHANGE_TO'
+                  AND NOT is_cash_like_sql(t.asset)
+                  AND t.date <= p_to_date
+                ORDER BY t.date ASC, t.id ASC
+            LOOP
+                INSERT INTO fifo_lots_detail (asset, remaining_qty, unit_cost_usd, buy_id, buy_date)
+                VALUES (
+                    leg.asset,
+                    leg.qty,
+                    CASE WHEN v_exchange_target_qty > 0
+                         THEN v_transfer_cost / v_exchange_target_qty
+                         ELSE 0
+                    END,
+                    leg.id,
+                    leg.date
+                );
+            END LOOP;
         END IF;
     END LOOP;
 
@@ -2996,6 +3178,7 @@ $$ LANGUAGE plpgsql STABLE;
 --   initial_value  = portfolio_value at the first daily_returns row (0 if none)
 --   current_value  = status_end.portfolio_value
 --   net_deposits   = (deposits_end - deposits_start) - (withdrawals_end - withdrawals_start)
+--                    + cash TRANSFER rows in the window
 --   total_gain     = (realized_end - realized_start) + (unrealized_end - unrealized_start)
 --   total_income   = income_end - income_start
 --   total_growth_usd    = current_value - initial_value
@@ -3004,6 +3187,9 @@ $$ LANGUAGE plpgsql STABLE;
 --                            (pure FIFO price/realized P/L). Deliberately NOT delta of
 --                            portfolio_status_sql.total_gain. Cash FX revaluation is
 --                            excluded here and reported separately in from_fx_usd.
+--                            Non-cash EXCHANGE_TO/EXCHANGE_FROM legs contribute through
+--                            FIFO: the source lot cost moves to the target lot, so the
+--                            swap's price move is returns, not a free acquisition.
 --   from_fx_usd            = revaluation of non-USD cash balances in the window.
 --                            FIFO never sees cash, so this cannot live in from_returns.
 --   total_fees_and_taxes   = FEE + TAX transactions in the window (start_date, as_of].
@@ -3016,6 +3202,13 @@ $$ LANGUAGE plpgsql STABLE;
 --                            from_returns_usd (same window). It is NOT part of the
 --                            identity. total_fees_and_taxes + total_embedded_trade_fees
 --                            equals the old (double-counting) fee number.
+--
+-- Cash TRANSFER rows are folded into from_contributions_usd. The ledger only stores the
+-- inflow side of a transfer (quantity > 0 always adds to cash and there is no outflow
+-- leg to pair it with), so an unpaired TRANSFER is indistinguishable from money entering
+-- the tracked universe. portfolio_status_sql deliberately keeps excluding TRANSFER from
+-- net_contributions (TWR/XIRR treat it as internal), which is why the window sum is added
+-- here instead of reusing the status deposits delta. See docs/transaction-spec.md.
 --
 -- Guards:
 --   total_growth_usd = 0 -> percentage split is NULL to avoid a misleading 0/0
@@ -3067,7 +3260,8 @@ AS $$
     -- Expenses that leave NAV without being embedded in FIFO P/L: standalone
     -- FEE/TAX rows only. BUY/SELL fees are already netted by FIFO and are
     -- reported separately as informational total_embedded_trade_fees.
-    window_expenses AS (
+    -- TRANSFER inflows are collected here for the contributions component.
+    window_flows AS (
         SELECT
             COALESCE(SUM(
                 CASE WHEN upper(t.action) IN ('FEE', 'TAX')
@@ -3086,7 +3280,12 @@ AS $$
                             t.date
                          )
                      ELSE 0 END
-            ), 0.0) AS total_embedded_trade_fees
+            ), 0.0) AS total_embedded_trade_fees,
+            COALESCE(SUM(
+                CASE WHEN upper(t.action) = 'TRANSFER'
+                     THEN cash_amount_to_usd_sql(t.asset, t.quantity, t.date)
+                     ELSE 0 END
+            ), 0.0) AS transfers_in
         FROM transactions t
         CROSS JOIN start_info si
         WHERE si.start_date IS NOT NULL
@@ -3163,7 +3362,8 @@ AS $$
             COALESCE(se.portfolio_value, 0.0)                                    AS current_value,
             si.initial_value,
             (COALESCE(se.deposits, 0.0) - COALESCE(ss.deposits, 0.0))
-              - (COALESCE(se.withdrawals, 0.0) - COALESCE(ss.withdrawals, 0.0)) AS net_deposits,
+              - (COALESCE(se.withdrawals, 0.0) - COALESCE(ss.withdrawals, 0.0))
+              + wf.transfers_in                                                  AS net_deposits,
             (COALESCE(se.realized_gain, 0.0) - COALESCE(ss.realized_gain, 0.0))
               + (COALESCE(se.unrealized_gain, 0.0)
                  - COALESCE(ss.unrealized_gain, 0.0))                            AS total_gain,
@@ -3182,7 +3382,7 @@ AS $$
         FROM status_start ss
         CROSS JOIN status_end se
         CROSS JOIN start_info si
-        CROSS JOIN window_expenses wf
+        CROSS JOIN window_flows wf
         CROSS JOIN fx_total ft
     )
     SELECT
