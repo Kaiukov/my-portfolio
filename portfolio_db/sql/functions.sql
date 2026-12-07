@@ -2743,55 +2743,73 @@ END;
 $$ LANGUAGE plpgsql STABLE;
 
 -- Portfolio growth decomposition: split total growth into "from my savings"
--- (net contributions) vs "from the market" (returns).
+-- (net contributions), "from the market" (FIFO returns), income, FX revaluation
+-- and expenses.
 --
 -- Convention: the baseline is the FIRST daily_returns row (earliest tracked date).
--- All components are measured as DELTAS between two portfolio_status_sql snapshots:
+-- Contribution/return/income components are DELTAS between two portfolio_status_sql
+-- snapshots:
 --   - start snapshot: portfolio_status_sql at the first daily_returns date
 --   - end snapshot:   portfolio_status_sql at p_as_of_date
--- This guarantees the identity:
---     total_growth_usd = from_contributions_usd + from_returns_usd
+--
+-- Documented identity (#378 §2):
+--     total_growth_usd = from_contributions_usd
+--                      + from_returns_usd
+--                      + total_income
+--                      + from_fx_usd
+--                      - total_fees_and_taxes
 --
 --   initial_value  = portfolio_value at the first daily_returns row (0 if none)
 --   current_value  = status_end.portfolio_value
 --   net_deposits   = (deposits_end - deposits_start) - (withdrawals_end - withdrawals_start)
 --   total_gain     = (realized_end - realized_start) + (unrealized_end - unrealized_start)
 --   total_income   = income_end - income_start
---   total_fees_and_taxes = (fees_end - fees_start) + (taxes_end - taxes_start)
 --   total_growth_usd    = current_value - initial_value
 --   from_contributions_usd = net_deposits
 --   from_returns_usd       = market_return = delta of (realized_gain + unrealized_gain)
---                            (pure price/realized P/L). Deliberately NOT delta of
---                            portfolio_status_sql.total_gain, because that field =
---                            portfolio_value - (deposits - withdrawals) also absorbs
---                            dividend/interest income and standalone fees, which would
---                            mis-attribute income as market returns. With market_return
---                            defined this way the identity that holds is:
---                            total_growth_usd = from_contributions_usd + from_returns_usd
---                                             + total_income - total_fees_and_taxes
+--                            (pure FIFO price/realized P/L). Deliberately NOT delta of
+--                            portfolio_status_sql.total_gain. Cash FX revaluation is
+--                            excluded here and reported separately in from_fx_usd.
+--   from_fx_usd            = revaluation of non-USD cash balances in the window.
+--                            FIFO never sees cash, so this cannot live in from_returns.
+--   total_fees_and_taxes   = FEE + TAX transactions in the window (start_date, as_of].
+--                            BUY/SELL trade fees are NOT subtracted here: FIFO already
+--                            nets them into lot cost basis / realized proceeds, so
+--                            subtracting the status fee delta again would double-count
+--                            them (the #378 §2 bug). Only standalone FEE/TAX rows leave
+--                            NAV without being embedded in FIFO P/L.
+--   total_embedded_trade_fees = informational: BUY/SELL fees already inside
+--                            from_returns_usd (same window). It is NOT part of the
+--                            identity. total_fees_and_taxes + total_embedded_trade_fees
+--                            equals the old (double-counting) fee number.
 --
 -- Guards:
 --   total_growth_usd = 0 -> percentage split is NULL to avoid a misleading 0/0
 --   signed split is preserved for negative growth as well
+--   from_returns_usd is rounded to cents by portfolio_fifo_metrics_sql, so a
+--   residual within 0.01 is the documented tolerance.
 DROP FUNCTION IF EXISTS portfolio_decomposition_sql(DATE) CASCADE;
 
 CREATE OR REPLACE FUNCTION portfolio_decomposition_sql(
     p_as_of_date DATE DEFAULT CURRENT_DATE
 )
 RETURNS TABLE (
-    as_of_date             TEXT,
-    total_growth_usd       DOUBLE PRECISION,
-    total_growth_pct       DOUBLE PRECISION,
-    from_contributions_usd DOUBLE PRECISION,
-    from_contributions_pct DOUBLE PRECISION,
-    from_returns_usd       DOUBLE PRECISION,
-    from_returns_pct       DOUBLE PRECISION,
-    initial_value          DOUBLE PRECISION,
-    current_value          DOUBLE PRECISION,
-    net_deposits           DOUBLE PRECISION,
-    total_gain             DOUBLE PRECISION,
-    total_income           DOUBLE PRECISION,
-    total_fees_and_taxes   DOUBLE PRECISION
+    as_of_date                TEXT,
+    total_growth_usd          DOUBLE PRECISION,
+    total_growth_pct          DOUBLE PRECISION,
+    from_contributions_usd    DOUBLE PRECISION,
+    from_contributions_pct    DOUBLE PRECISION,
+    from_returns_usd          DOUBLE PRECISION,
+    from_returns_pct          DOUBLE PRECISION,
+    initial_value             DOUBLE PRECISION,
+    current_value             DOUBLE PRECISION,
+    net_deposits              DOUBLE PRECISION,
+    total_gain                DOUBLE PRECISION,
+    total_income              DOUBLE PRECISION,
+    total_fees_and_taxes      DOUBLE PRECISION,
+    total_embedded_trade_fees DOUBLE PRECISION,
+    from_fx_usd               DOUBLE PRECISION,
+    from_fx_pct               DOUBLE PRECISION
 )
 LANGUAGE sql
 STABLE
@@ -2812,6 +2830,99 @@ AS $$
     status_end AS (
         SELECT * FROM portfolio_status_sql(p_as_of_date)
     ),
+    -- Expenses that leave NAV without being embedded in FIFO P/L: standalone
+    -- FEE/TAX rows only. BUY/SELL fees are already netted by FIFO and are
+    -- reported separately as informational total_embedded_trade_fees.
+    window_expenses AS (
+        SELECT
+            COALESCE(SUM(
+                CASE WHEN upper(t.action) IN ('FEE', 'TAX')
+                     THEN cash_amount_to_usd_sql(t.asset, t.quantity, t.date)
+                     ELSE 0 END
+            ), 0.0) AS total_fees_and_taxes,
+            COALESCE(SUM(
+                CASE WHEN upper(t.action) IN ('BUY', 'SELL')
+                       AND NOT is_cash_like_sql(t.asset)
+                       AND COALESCE(t.fees, 0) > 0
+                     THEN cash_amount_to_usd_sql(
+                            fee_currency_ticker_sql(
+                                COALESCE(NULLIF(t.fee_currency, ''), NULLIF(t.currency, ''), 'USD')
+                            ),
+                            t.fees,
+                            t.date
+                         )
+                     ELSE 0 END
+            ), 0.0) AS total_embedded_trade_fees
+        FROM transactions t
+        CROSS JOIN start_info si
+        WHERE si.start_date IS NOT NULL
+          AND t.date > si.start_date
+          AND t.date <= p_as_of_date
+    ),
+    -- Daily series for FX revaluation. Seeded at start_date so the first day's
+    -- rate move is captured via LAG. Skipped entirely for USD-only portfolios
+    -- (no cash_fx asset or FX fee currency ever existed), keeping them at zero cost.
+    fx_dates AS (
+        SELECT generate_series(si.start_date, p_as_of_date, interval '1 day')::date AS date
+        FROM start_info si
+        WHERE si.start_date IS NOT NULL
+          AND p_as_of_date >= si.start_date
+          AND EXISTS (
+              SELECT 1
+              FROM transactions t
+              WHERE t.date <= p_as_of_date
+                AND (
+                    get_asset_type_sql(t.asset) = 'cash_fx'
+                    OR (
+                        COALESCE(t.fees, 0) > 0
+                        AND get_asset_type_sql(
+                                COALESCE(NULLIF(t.fee_currency, ''), NULLIF(t.currency, ''), 'USD')
+                            ) = 'cash_fx'
+                    )
+                )
+          )
+    ),
+    -- Non-USD, non-stablecoin cash buckets per day, valued with the same rate
+    -- rule portfolio_cash_sql uses (missing price -> 0) so the identity stays exact.
+    fx_snap AS (
+        SELECT
+            d.date,
+            c.cash_key,
+            c.balance,
+            COALESCE(price_asof_sql(c.cash_key, d.date), 0.0) AS rate
+        FROM fx_dates d
+        CROSS JOIN LATERAL portfolio_cash_sql(d.date) c
+        WHERE c.cash_key <> 'USD'
+          AND NOT is_stablecoin_sql(c.cash_key)
+    ),
+    fx_keys AS (
+        SELECT DISTINCT cash_key FROM fx_snap
+    ),
+    -- Dense grid so LAG sees a zero balance on days a bucket is absent.
+    fx_grid AS (
+        SELECT
+            d.date,
+            k.cash_key,
+            COALESCE(s.balance, 0.0) AS balance,
+            COALESCE(s.rate, COALESCE(price_asof_sql(k.cash_key, d.date), 0.0)) AS rate
+        FROM fx_dates d
+        CROSS JOIN fx_keys k
+        LEFT JOIN fx_snap s
+          ON s.date = d.date
+         AND s.cash_key = k.cash_key
+    ),
+    fx_moves AS (
+        SELECT
+            LAG(balance) OVER (PARTITION BY cash_key ORDER BY date) AS prev_balance,
+            rate - LAG(rate) OVER (PARTITION BY cash_key ORDER BY date) AS rate_change
+        FROM fx_grid
+    ),
+    fx_total AS (
+        SELECT COALESCE(SUM(prev_balance * rate_change), 0.0) AS from_fx_usd
+        FROM fx_moves
+        WHERE prev_balance IS NOT NULL
+          AND rate_change IS NOT NULL
+    ),
     pieces AS (
         SELECT
             p_as_of_date::TEXT                                                   AS as_of_date,
@@ -2823,20 +2934,22 @@ AS $$
               + (COALESCE(se.unrealized_gain, 0.0)
                  - COALESCE(ss.unrealized_gain, 0.0))                            AS total_gain,
             COALESCE(se.income, 0.0) - COALESCE(ss.income, 0.0)                  AS total_income,
-            (COALESCE(se.fees, 0.0) - COALESCE(ss.fees, 0.0))
-              + (COALESCE(se.taxes, 0.0) - COALESCE(ss.taxes, 0.0))             AS total_fees_and_taxes,
+            wf.total_fees_and_taxes,
+            wf.total_embedded_trade_fees,
+            ft.from_fx_usd,
             -- market_return = pure price/realized P/L over the window = delta of (realized + unrealized).
             -- Must NOT use portfolio_status_sql.total_gain here: that field is
             -- (portfolio_value - net_invested), which absorbs dividend/interest income and
             -- standalone fees, so it would mis-attribute income as market returns. Using the
             -- realized+unrealized delta keeps from_returns_usd distinct from total_income /
-            -- total_fees_and_taxes and satisfies the identity
-            -- total_growth = contributions + market_return + income - fees_and_taxes.
+            -- total_fees_and_taxes and satisfies the 5-term identity.
             COALESCE(se.realized_gain, 0.0) - COALESCE(ss.realized_gain, 0.0)
               + COALESCE(se.unrealized_gain, 0.0) - COALESCE(ss.unrealized_gain, 0.0) AS market_return
         FROM status_start ss
         CROSS JOIN status_end se
         CROSS JOIN start_info si
+        CROSS JOIN window_expenses wf
+        CROSS JOIN fx_total ft
     )
     SELECT
         p.as_of_date,
@@ -2860,7 +2973,13 @@ AS $$
         p.net_deposits,
         p.total_gain,
         p.total_income,
-        p.total_fees_and_taxes
+        p.total_fees_and_taxes,
+        p.total_embedded_trade_fees,
+        p.from_fx_usd,
+        CASE WHEN (p.current_value - p.initial_value) <> 0.0
+             THEN p.from_fx_usd / (p.current_value - p.initial_value) * 100.0
+             ELSE NULL::DOUBLE PRECISION
+        END                                                                                                            AS from_fx_pct
     FROM pieces p
 $$;
 

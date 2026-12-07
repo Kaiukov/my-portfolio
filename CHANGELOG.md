@@ -6,6 +6,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **#378 §2** — `portfolio_decomposition_sql` double-counted BUY/SELL trade fees. FIFO already nets
+  them into cost basis / realized proceeds, but the function also subtracted the whole status fee
+  delta, so the documented identity failed (audit fixture as of 2026-01-05: components summed to
+  6500 vs growth 6510). `total_fees_and_taxes` now counts only standalone `FEE`/`TAX` rows in the
+  window (50), making the residual exactly 0. New additive fields: `total_embedded_trade_fees`
+  (10 — trade fees already inside FIFO returns), `from_fx_usd` and `from_fx_pct` (non-USD cash
+  revaluation). Identity is now `growth = contributions + returns + income + FX - fees`.
+
 ## [0.11.0] - 2026-09-11
 
 ### Added

@@ -14,6 +14,9 @@ export interface DecompositionData {
   total_gain: number;
   total_income: number;
   total_fees_and_taxes: number;
+  total_embedded_trade_fees: number;
+  from_fx_usd: number;
+  from_fx_pct: number | null;
 }
 
 function num(val: unknown): number {
@@ -57,6 +60,9 @@ export async function getDecomposition(
       total_gain: 0,
       total_income: 0,
       total_fees_and_taxes: 0,
+      total_embedded_trade_fees: 0,
+      from_fx_usd: 0,
+      from_fx_pct: null,
     };
   }
 
@@ -74,5 +80,8 @@ export async function getDecomposition(
     total_gain: num(row["total_gain"]),
     total_income: num(row["total_income"]),
     total_fees_and_taxes: num(row["total_fees_and_taxes"]),
+    total_embedded_trade_fees: num(row["total_embedded_trade_fees"]),
+    from_fx_usd: num(row["from_fx_usd"]),
+    from_fx_pct: nullableNum(row["from_fx_pct"]),
   };
 }
