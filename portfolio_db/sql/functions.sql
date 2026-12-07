@@ -964,8 +964,24 @@ AS $$
     ORDER BY a.cash_key
 $$;
 
+-- Canonical cash total as of a given date: SUM(usd_value) of portfolio_cash_sql.
+-- Returns 0 (never NULL) for an empty portfolio. All cash arithmetic lives in SQL.
+DROP FUNCTION IF EXISTS portfolio_cash_total_sql(DATE);
+CREATE OR REPLACE FUNCTION portfolio_cash_total_sql(p_as_of_date DATE DEFAULT CURRENT_DATE)
+RETURNS DOUBLE PRECISION
+LANGUAGE sql
+STABLE
+AS $$
+    SELECT COALESCE(SUM(c.usd_value), 0)
+    FROM portfolio_cash_sql(p_as_of_date) c
+$$;
+
 -- Allocation snapshot: FX-converted per-asset USD values and allocation percentages.
 -- Returns all holdings with net_quantity, value_usd, and allocation_pct as of the given date.
+-- last_price/prev_price/day_gain_usd are price-only: day_gain_usd does NOT include FX
+-- revaluation. prev_price is the previous price DATE (the latest prices.date strictly
+-- before last_price's date), NOT as_of_date - 1. last_price, prev_price and day_gain_usd
+-- are NULL when there is no previous price, the holding is cash, or net_quantity <= 0.
 DROP FUNCTION IF EXISTS portfolio_allocation_sql(DATE);
 CREATE OR REPLACE FUNCTION portfolio_allocation_sql(p_as_of_date DATE DEFAULT CURRENT_DATE)
 RETURNS TABLE (
@@ -974,7 +990,10 @@ RETURNS TABLE (
     asset_kind      TEXT,
     net_quantity    DOUBLE PRECISION,
     value_usd       DOUBLE PRECISION,
-    allocation_pct  DOUBLE PRECISION
+    allocation_pct  DOUBLE PRECISION,
+    last_price      DOUBLE PRECISION,
+    prev_price      DOUBLE PRECISION,
+    day_gain_usd    DOUBLE PRECISION
 )
 LANGUAGE sql
 STABLE
@@ -1060,9 +1079,38 @@ AS $$
         CASE
             WHEN t.portfolio_total > 0 THEN (v.value_usd / t.portfolio_total) * 100.0
             ELSE 0
-        END AS allocation_pct
+        END AS allocation_pct,
+        p.last_price,
+        p.prev_price,
+        CASE
+            WHEN p.prev_price > 0 AND p.last_price > 0
+                THEN v.value_usd - v.value_usd / (p.last_price / p.prev_price)
+            ELSE NULL
+        END AS day_gain_usd
     FROM all_valued v
     CROSS JOIN total t
+    LEFT JOIN LATERAL (
+        SELECT
+            latest.price AS last_price,
+            prev.price AS prev_price
+        FROM (
+            SELECT pr.price, pr.date
+            FROM prices pr
+            WHERE pr.ticker = v.asset
+              AND pr.date <= p_as_of_date
+            ORDER BY pr.date DESC
+            LIMIT 1
+        ) latest
+        LEFT JOIN LATERAL (
+            SELECT pr.price
+            FROM prices pr
+            WHERE pr.ticker = v.asset
+              AND pr.date < latest.date
+            ORDER BY pr.date DESC
+            LIMIT 1
+        ) prev ON TRUE
+    ) p ON v.asset_type NOT IN ('cash_base', 'cash_stable', 'cash_fx')
+       AND v.net_quantity > 0
     WHERE v.value_usd <> 0
     ORDER BY v.value_usd DESC
 $$;

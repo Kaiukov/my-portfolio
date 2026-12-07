@@ -1,4 +1,6 @@
-import { describe, expect, test, mock, jest } from "bun:test";
+import { describe, expect, test, mock, jest, beforeEach } from "bun:test";
+import { SQL } from "bun";
+import { APP_VERSION } from "../src/version.js";
 
 const mockQuerySingle = mock();
 const mockQuery = mock();
@@ -30,12 +32,20 @@ function makeRow(overrides: Record<string, unknown> = {}) {
   };
 }
 
+beforeEach(() => {
+  mockQuery.mockReset();
+  mockQuerySingle.mockReset();
+  mockQuery.mockResolvedValue([]);
+  mockQuerySingle.mockResolvedValue({ total_usd: 0 });
+});
+
 describe("getCash", () => {
   test("returns cash rows from portfolio_cash_sql()", async () => {
     mockQuery.mockResolvedValue([
       makeRow(),
       makeRow({ cash_key: "EURUSD=X", currency: "EUR", display_bucket: "CASH EUR", balance: 1000, usd_value: 1085 }),
     ]);
+    mockQuerySingle.mockResolvedValue({ total_usd: 6085 });
 
     const { getCash } = await import("../src/commands/cash.js");
     const result = await getCash();
@@ -114,6 +124,7 @@ describe("getCash — CLI integration", () => {
     mockQuery.mockResolvedValue([
       makeRow(),
     ]);
+    mockQuerySingle.mockResolvedValue({ total_usd: 5000 });
 
     const mod = await import("../src/cli.js");
     const logSpy = jest.spyOn(console, "log").mockImplementation(() => {});
@@ -173,6 +184,7 @@ describe("getCash — CLI integration", () => {
       makeRow({ cash_key: "USD", currency: "USD", display_bucket: "CASH USD", balance: 45000, usd_value: 45000 }),
       makeRow({ cash_key: "BTC-USD", currency: "BTC", display_bucket: "CASH BTC", balance: -0.0001, usd_value: -5.21 }),
     ]);
+    mockQuerySingle.mockResolvedValue({ total_usd: 44994.79 });
 
     const mod = await import("../src/cli.js");
     const logSpy = jest.spyOn(console, "log").mockImplementation(() => {});
@@ -198,6 +210,63 @@ describe("getCash — CLI integration", () => {
     logSpy.mockRestore();
     exitSpy.mockRestore();
   });
+
+  test("CLI JSON snapshot: full cash success envelope for fixed --as-of-date", async () => {
+    mockQuery.mockImplementation(async (sql: string) => {
+      if (sql.includes("get_required_price_checkpoints_sql")) return [];
+      if (sql.includes("stale_tickers_sql")) return [];
+      if (sql.includes("portfolio_cash_sql")) return [makeRow()];
+      return [];
+    });
+    mockQuerySingle.mockImplementation(async (sql: string) => {
+      if (sql.includes("MAX(date)")) return { prices_as_of: null };
+      if (sql.includes("needs_recalc")) return { needs_recalc: false };
+      if (sql.includes("portfolio_cash_total_sql")) return { total_usd: 5000 };
+      return null;
+    });
+
+    const mod = await import("../src/cli.js");
+    const logSpy = jest.spyOn(console, "log").mockImplementation(() => {});
+    const exitSpy = jest.spyOn(process, "exit").mockImplementation(() => undefined as never);
+
+    await mod.dispatch(["bun", "src/cli.ts", "cash", "--as-of-date", "2026-01-15"]);
+
+    const output = JSON.parse(logSpy.mock.calls[0][0]);
+    const normalized = {
+      ...output,
+      meta: { ...output.meta, generated_at: "<generated_at>" },
+    };
+    const expected = {
+      ok: true,
+      command: "cash",
+      data: {
+        as_of_date: "2026-01-15",
+        total_usd: 5000,
+        rows: [
+          {
+            cash_key: "USD",
+            currency: "USD",
+            display_bucket: "CASH USD",
+            balance: 5000,
+            usd_value: 5000,
+          },
+        ],
+      },
+      meta: {
+        generated_at: "<generated_at>",
+        count: 1,
+        version: APP_VERSION,
+        prices_as_of: null,
+        price_age_days: null,
+        stale: false,
+        needs_recalc: false,
+      },
+    };
+    expect(JSON.stringify(normalized)).toBe(JSON.stringify(expected));
+
+    logSpy.mockRestore();
+    exitSpy.mockRestore();
+  });
 });
 
 describe("getCash — stock trade cash impact regression (#66)", () => {
@@ -205,6 +274,7 @@ describe("getCash — stock trade cash impact regression (#66)", () => {
     mockQuery.mockResolvedValue([
       makeRow({ cash_key: "USD", currency: "USD", display_bucket: "CASH USD", balance: 8995, usd_value: 8995 }),
     ]);
+    mockQuerySingle.mockResolvedValue({ total_usd: 8995 });
 
     const { getCash } = await import("../src/commands/cash.js");
     const result = await getCash();
@@ -221,6 +291,7 @@ describe("getCash — stock trade cash impact regression (#66)", () => {
       makeRow({ cash_key: "USD", currency: "USD", display_bucket: "CASH USD", balance: 10438, usd_value: 10438 }),
       makeRow({ cash_key: "EURUSD=X", currency: "EUR", display_bucket: "CASH EUR", balance: -2000, usd_value: -2160 }),
     ]);
+    mockQuerySingle.mockResolvedValue({ total_usd: 8278 });
 
     const { getCash } = await import("../src/commands/cash.js");
     const result = await getCash();
@@ -236,6 +307,7 @@ describe("getCash — stock trade cash impact regression (#66)", () => {
       makeRow({ cash_key: "USD", currency: "USD", display_bucket: "CASH USD", balance: 5000, usd_value: 5000 }),
       makeRow({ cash_key: "EURUSD=X", currency: "EUR", display_bucket: "CASH EUR", balance: 800, usd_value: 864 }),
     ]);
+    mockQuerySingle.mockResolvedValue({ total_usd: 5864 });
 
     const { getCash } = await import("../src/commands/cash.js");
     const result = await getCash();
@@ -255,6 +327,7 @@ describe("getCash — regression: cash netting per currency", () => {
       makeRow({ cash_key: "EURUSD=X", currency: "EUR", display_bucket: "CASH EUR", balance: 1943.29, usd_value: 2267.55 }),
       makeRow({ cash_key: "GBPUSD=X", currency: "GBP", display_bucket: "CASH GBP", balance: 1292.41, usd_value: 1739.92 }),
     ]);
+    mockQuerySingle.mockResolvedValue({ total_usd: 8584.03 });
 
     const { getCash } = await import("../src/commands/cash.js");
     const result = await getCash();
@@ -277,6 +350,7 @@ describe("getCash — regression: cash netting per currency", () => {
       makeRow({ cash_key: "USD", currency: "USD", display_bucket: "CASH USD", balance: 2000, usd_value: 2000 }),
       makeRow({ cash_key: "EURUSD=X", currency: "EUR", display_bucket: "CASH EUR", balance: 800, usd_value: 884.03 }),
     ]);
+    mockQuerySingle.mockResolvedValue({ total_usd: 2884.03 });
 
     const { getCash } = await import("../src/commands/cash.js");
     const result = await getCash();
@@ -295,6 +369,7 @@ describe("getCash — regression: cash netting per currency", () => {
     mockQuery.mockResolvedValue([
       makeRow({ cash_key: "USD", currency: "USD", display_bucket: "CASH USD", balance: 3500, usd_value: 3500 }),
     ]);
+    mockQuerySingle.mockResolvedValue({ total_usd: 3500 });
 
     const { getCash } = await import("../src/commands/cash.js");
     const result = await getCash();
@@ -315,6 +390,7 @@ describe("getCash — crypto fee_currency regression (#88)", () => {
       makeRow({ cash_key: "USD", currency: "USD", display_bucket: "CASH USD", balance: 45000, usd_value: 45000 }),
       makeRow({ cash_key: "BTC-USD", currency: "BTC", display_bucket: "CASH BTC", balance: -0.0001, usd_value: -5.21 }),
     ]);
+    mockQuerySingle.mockResolvedValue({ total_usd: 44994.79 });
 
     const { getCash } = await import("../src/commands/cash.js");
     const result = await getCash();
@@ -334,6 +410,7 @@ describe("getCash — crypto fee_currency regression (#88)", () => {
     mockQuery.mockResolvedValue([
       makeRow({ cash_key: "BTC-USD", currency: "BTC", display_bucket: "CASH BTC", balance: -0.00005, usd_value: -3.12 }),
     ]);
+    mockQuerySingle.mockResolvedValue({ total_usd: -3.12 });
 
     const { getCash } = await import("../src/commands/cash.js");
     const result = await getCash();
@@ -352,6 +429,7 @@ describe("getCash — crypto fee_currency regression (#88)", () => {
     mockQuery.mockResolvedValue([
       makeRow({ cash_key: "EURUSD=X", currency: "EUR", display_bucket: "CASH EUR", balance: -10, usd_value: -11 }),
     ]);
+    mockQuerySingle.mockResolvedValue({ total_usd: -11 });
 
     const { getCash } = await import("../src/commands/cash.js");
     const result = await getCash();
@@ -367,6 +445,7 @@ describe("getCash — crypto fee_currency regression (#88)", () => {
     mockQuery.mockResolvedValue([
       makeRow({ cash_key: "USD", currency: "USD", display_bucket: "CASH USD", balance: -105, usd_value: -105 }),
     ]);
+    mockQuerySingle.mockResolvedValue({ total_usd: -105 });
 
     const { getCash } = await import("../src/commands/cash.js");
     const result = await getCash();
@@ -376,5 +455,90 @@ describe("getCash — crypto fee_currency regression (#88)", () => {
     expect(result.rows[0].balance).toBe(-105);
     expect(result.rows[0].usd_value).toBe(-105);
     expect(result.total_usd).toBe(-105);
+  });
+});
+
+const DB_URL = process.env.PORTFOLIO_DB_URL;
+const MAYBE_SKIP = DB_URL ? describe : describe.skip;
+
+const TX_DDL = `
+  CREATE TEMP TABLE transactions (
+    id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    date DATE NOT NULL,
+    asset VARCHAR NOT NULL,
+    action VARCHAR NOT NULL,
+    quantity DOUBLE PRECISION NOT NULL,
+    asset_type VARCHAR,
+    price DOUBLE PRECISION,
+    currency VARCHAR,
+    fees DOUBLE PRECISION,
+    fee_currency VARCHAR,
+    exchange VARCHAR,
+    data_source VARCHAR,
+    account VARCHAR,
+    exchange_group_id TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP
+  ) ON COMMIT DROP
+`;
+
+const PRICES_DDL = `
+  CREATE TEMP TABLE prices (
+    date DATE NOT NULL,
+    ticker VARCHAR NOT NULL,
+    price DOUBLE PRECISION NOT NULL,
+    PRIMARY KEY (date, ticker)
+  ) ON COMMIT DROP
+`;
+
+MAYBE_SKIP("portfolio_cash_total_sql — canonical cash total", () => {
+  test("equals the sum of portfolio_cash_sql rows", async () => {
+    const sql = new SQL(DB_URL!, { max: 1 });
+    try {
+      await sql.begin(async (tx: any) => {
+        await tx.unsafe(TX_DDL);
+        await tx.unsafe(PRICES_DDL);
+        await tx.unsafe(`
+          INSERT INTO transactions (date, asset, action, quantity, price, fees, currency, fee_currency)
+          VALUES
+            ('2026-01-01', 'USD',  'DEPOSIT', 5000, NULL, 0, 'USD', NULL),
+            ('2026-01-02', 'AAPL', 'BUY',       10, 100,  0, 'USD', NULL)
+        `);
+
+        const cashRows: any[] = await tx.unsafe(
+          `SELECT * FROM portfolio_cash_sql('2026-01-06'::DATE)`,
+        );
+        expect(cashRows).toHaveLength(1);
+        expect(cashRows[0].cash_key).toBe("USD");
+        expect(cashRows[0].usd_value).toBe(4000);
+
+        const totalRows: any[] = await tx.unsafe(
+          `SELECT portfolio_cash_total_sql('2026-01-06'::DATE) AS total`,
+        );
+        const expected = cashRows.reduce((sum, r) => sum + Number(r.usd_value), 0);
+        expect(totalRows[0].total).toBe(expected);
+        expect(totalRows[0].total).toBe(4000);
+      });
+    } finally {
+      await sql.end();
+    }
+  });
+
+  test("returns 0 (never NULL) for an empty portfolio", async () => {
+    const sql = new SQL(DB_URL!, { max: 1 });
+    try {
+      await sql.begin(async (tx: any) => {
+        await tx.unsafe(TX_DDL);
+        await tx.unsafe(PRICES_DDL);
+
+        const totalRows: any[] = await tx.unsafe(
+          `SELECT portfolio_cash_total_sql('2026-01-06'::DATE) AS total`,
+        );
+        expect(typeof totalRows[0].total).toBe("number");
+        expect(totalRows[0].total).toBe(0);
+      });
+    } finally {
+      await sql.end();
+    }
   });
 });

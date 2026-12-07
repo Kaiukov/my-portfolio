@@ -193,11 +193,46 @@ describe("handleRequest", () => {
     expect(body.data.rows[0].asset).toBe("AAPL");
   });
 
+  test("GET /allocation uses portfolio_value_asof_sql for the total", async () => {
+    const freshness = makeFreshness();
+    mockQuerySingle.mockImplementation((sql: string) => {
+      if (isFreshnessPriceQuery(sql)) {
+        return Promise.resolve({ prices_as_of: freshness.prices_as_of });
+      }
+      if (sql.includes("portfolio_value_asof_sql")) {
+        return Promise.resolve({ portfolio_value: 10000 });
+      }
+      return Promise.resolve(null);
+    });
+    mockQuery.mockImplementation((sql: string) => {
+      if (isFreshnessCoverageQuery(sql)) {
+        return Promise.resolve([]);
+      }
+      return Promise.resolve([
+        { asset: "AAPL", asset_type: "stock", asset_kind: "equity", net_quantity: 10, value_usd: 1500, allocation_pct: 15 },
+        { asset: "GOOGL", asset_type: "stock", asset_kind: "equity", net_quantity: 5, value_usd: 8500, allocation_pct: 85 },
+      ]);
+    });
+
+    const { handleRequest } = await import("../src/api/server.js");
+    const req = new Request("http://localhost/allocation?as_of=2026-01-15");
+    const res = await handleRequest(req);
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.ok).toBe(true);
+    expect(body.command).toBe("allocation");
+    expect(body.data.portfolio_value).toBe(10000);
+  });
+
   test("GET /cash returns 200 with success envelope", async () => {
     const freshness = makeFreshness();
     mockQuerySingle.mockImplementation((sql: string) => {
       if (isFreshnessPriceQuery(sql)) {
         return Promise.resolve({ prices_as_of: freshness.prices_as_of });
+      }
+      if (sql.includes("portfolio_cash_total_sql")) {
+        return Promise.resolve({ total_usd: 5000 });
       }
       return Promise.resolve(null);
     });
