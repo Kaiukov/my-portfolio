@@ -127,6 +127,17 @@ Every metric MUST document:
 - Base currency (always USD)
 - How are dates aligned with benchmark?
 
+Drawdown metrics (`performance` → `max_drawdown`, `avg_drawdown`, `avg_drawdown_duration`, `calmar_ratio`)
+are cash-flow-neutral: they are derived from a wealth index built on `investment_return`
+(`index[t] = index[t-1] * (1 + investment_return[t]/100)`), never from the raw account valuation.
+- Cash flows: excluded — a deposit cannot hide a loss and a withdrawal cannot create a drawdown.
+- Fees/taxes: included, exactly as in `investment_return`.
+- Base currency: USD.
+- `dd_pct[t] = 100 * (1 - index[t] / peak[t])`; `avg_drawdown` averages observations with `dd_pct > 0`.
+- `avg_drawdown_duration` is the average number of observations in a drawdown run, not calendar days.
+- A total loss (`investment_return <= -100`) gives `index = 0` and a drawdown of exactly 100%.
+- `calmar_ratio = cagr / abs(max_drawdown)`, and 0.0 when `max_drawdown` is 0 (no drawdown).
+
 ### Fees policy
 
 BUY/SELL fees are part of the financial model and must flow consistently through cash movement, cost basis, realized gain, and total profit. Standalone `FEE` transactions remain part of reporting totals.
