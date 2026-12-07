@@ -17,6 +17,8 @@ export interface DecompositionData {
   total_embedded_trade_fees: number;
   from_fx_usd: number;
   from_fx_pct: number | null;
+  from_conversion_spread_usd: number;
+  from_conversion_spread_pct: number | null;
 }
 
 function num(val: unknown): number {
@@ -63,6 +65,8 @@ export async function getDecomposition(
       total_embedded_trade_fees: 0,
       from_fx_usd: 0,
       from_fx_pct: null,
+      from_conversion_spread_usd: 0,
+      from_conversion_spread_pct: null,
     };
   }
 
@@ -83,5 +87,7 @@ export async function getDecomposition(
     total_embedded_trade_fees: num(row["total_embedded_trade_fees"]),
     from_fx_usd: num(row["from_fx_usd"]),
     from_fx_pct: nullableNum(row["from_fx_pct"]),
+    from_conversion_spread_usd: num(row["from_conversion_spread_usd"]),
+    from_conversion_spread_pct: nullableNum(row["from_conversion_spread_pct"]),
   };
 }

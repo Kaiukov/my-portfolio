@@ -14,6 +14,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   window (50), making the residual exactly 0. New additive fields: `total_embedded_trade_fees`
   (10 — trade fees already inside FIFO returns), `from_fx_usd` and `from_fx_pct` (non-USD cash
   revaluation). Identity is now `growth = contributions + returns + income + FX - fees`.
+- **#378 §2** — cash↔cash conversion legs (`EXCHANGE_TO`/`EXCHANGE_FROM` on cash buckets) were
+  booked at the broker's executed price while cash is valued at the trade-date market quote, so
+  the two legs did not cancel in USD and left a deterministic residual. On the production restore
+  the gap was **-27.6295 USD** (growth 17614.9162); it is now attributed explicitly by the new
+  `from_conversion_spread_usd` component, taking the residual to **0.0000**. New additive fields:
+  `from_conversion_spread_usd` (signed, negative = conversion cost; grouping-agnostic) and
+  `from_conversion_spread_pct`. Non-cash exchange legs stay inside FIFO returns. Identity is now
+  `growth = contributions + returns + income + FX + conversion_spread - fees`.
 
 ## [0.11.0] - 2026-09-11
 
