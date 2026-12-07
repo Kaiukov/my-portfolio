@@ -1,5 +1,5 @@
-import { getAllocation, type AllocationRow } from "./allocation.js";
-import { ValidationError } from "../validators.js";
+import { query } from "../db.js";
+import { getDustAllocationThresholdPct, ValidationError } from "../validators.js";
 
 export const TARGET_SUM_EPSILON = 0.01;
 export const DRIFT_HOLD_THRESHOLD = 0.01;
@@ -85,74 +85,42 @@ export function parseTargetString(targetStr: string): TargetEntry[] {
   return entries;
 }
 
-export function computeDrift(
-  targetEntries: TargetEntry[],
-  allocRows: AllocationRow[],
-  totalPortfolioValue: number,
-  asOfDate: string,
-): RebalanceResult {
-  const targetMap = new Map<string, number>();
-  for (const te of targetEntries) {
-    targetMap.set(te.asset, te.target_pct);
-  }
-
-  const currentMap = new Map<string, { pct: number; value: number }>();
-  for (const row of allocRows) {
-    currentMap.set(row.asset, { pct: row.allocation_pct, value: row.value_usd });
-  }
-
-  const allAssets = new Set([...currentMap.keys(), ...targetMap.keys()]);
-
-  const rows: DriftRow[] = [];
-
-  for (const asset of allAssets) {
-    const currentPct = currentMap.get(asset)?.pct ?? 0;
-    const currentValue = currentMap.get(asset)?.value ?? 0;
-    const targetPct = targetMap.get(asset) ?? 0;
-    const driftPct = currentPct - targetPct;
-    const targetValue = (targetPct / 100) * totalPortfolioValue;
-    const deltaUsd = targetValue - currentValue;
-
-    let action: "BUY" | "SELL" | "HOLD";
-    if (Math.abs(driftPct) < DRIFT_HOLD_THRESHOLD) {
-      action = "HOLD";
-    } else if (deltaUsd > 0) {
-      action = "BUY";
-    } else {
-      action = "SELL";
-    }
-
-    rows.push({
-      asset,
-      current_pct: round2(currentPct),
-      target_pct: targetPct,
-      drift_pct: round2(driftPct),
-      current_value_usd: round2(currentValue),
-      target_value_usd: round2(targetValue),
-      suggested_delta_usd: round2(deltaUsd),
-      action,
-    });
-  }
-
-  rows.sort((a, b) => Math.abs(b.drift_pct) - Math.abs(a.drift_pct));
-
-  const totalAbsoluteDrift = round2(
-    rows.reduce((sum, r) => sum + Math.abs(r.drift_pct), 0),
-  );
-
-  return {
-    as_of_date: asOfDate,
-    total_portfolio_value: round2(totalPortfolioValue),
-    total_absolute_drift: totalAbsoluteDrift,
-    rows,
-  };
-}
-
 export async function getRebalance(
   targetStr: string,
   asOfDate?: string,
 ): Promise<RebalanceResult> {
   const targetEntries = parseTargetString(targetStr);
-  const alloc = await getAllocation(asOfDate);
-  return computeDrift(targetEntries, alloc.rows, alloc.portfolio_value, alloc.as_of_date);
+  const actualDate = asOfDate ?? new Date().toISOString().split("T")[0];
+
+  const rawRows = await query<Record<string, unknown>>(
+    `SELECT asset, current_pct, target_pct, drift_pct, current_value_usd,
+            target_value_usd, suggested_delta_usd, action,
+            total_portfolio_value, total_absolute_drift
+       FROM portfolio_rebalance_sql($1::date, $2::text::jsonb, $3::double precision, $4::double precision)`,
+    [
+      actualDate,
+      JSON.stringify(targetEntries),
+      DRIFT_HOLD_THRESHOLD,
+      getDustAllocationThresholdPct(),
+    ],
+  );
+
+  const rows: DriftRow[] = rawRows.map((r) => ({
+    asset: String(r["asset"]),
+    current_pct: Number(r["current_pct"]),
+    target_pct: Number(r["target_pct"]),
+    drift_pct: Number(r["drift_pct"]),
+    current_value_usd: Number(r["current_value_usd"]),
+    target_value_usd: Number(r["target_value_usd"]),
+    suggested_delta_usd: Number(r["suggested_delta_usd"]),
+    action: String(r["action"]) as DriftRow["action"],
+  }));
+
+  const first = rawRows[0];
+  return {
+    as_of_date: actualDate,
+    total_portfolio_value: first ? Number(first["total_portfolio_value"]) : 0,
+    total_absolute_drift: first ? Number(first["total_absolute_drift"]) : 0,
+    rows,
+  };
 }

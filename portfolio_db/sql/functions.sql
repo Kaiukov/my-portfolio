@@ -1067,6 +1067,145 @@ AS $$
     ORDER BY v.value_usd DESC
 $$;
 
+-- Rebalance drift: target-vs-actual weights with suggested trades.
+-- Invariants (mirror the former TypeScript computeDrift):
+--   * Base rows are portfolio_allocation_sql(p_as_of_date); the raw portfolio
+--     total includes dust rows and is rounded to 2 dp (0 when there are none).
+--   * Dust is a holding whose abs(allocation_pct) < p_dust_threshold_pct; it is
+--     hidden from the visible rows but still counted in the raw total.
+--   * Visible holdings are FULL OUTER JOINed with the JSONB target list, so a
+--     target-only asset appears with current_pct/current_value_usd = 0 and a
+--     holding with no target gets target_pct = 0.
+--   * Targets are uppercased; when the same asset appears twice the LAST
+--     occurrence wins (TypeScript Map insertion semantics).
+--   * drift = current_pct - target_pct, target_value = target_pct/100 * total,
+--     delta = target_value - current_value_usd. Decisions (HOLD/BUY/SELL) use
+--     the UNROUNDED drift/value: HOLD when abs(drift) < p_hold_threshold_pct.
+--   * Every numeric column except target_pct is emitted rounded to 2 dp via
+--     round(<expr>::numeric, 2)::double precision. Postgres round(numeric, 2)
+--     breaks ties away from zero, matching Math.round(n*100)/100 for the values
+--     this command produces.
+--   * total_absolute_drift = round(sum(abs(rounded drift_pct)), 2), computed on
+--     the already-rounded drift and emitted on every row.
+--   * Ordering: abs(drift_pct) DESC, asset ASC (deterministic tie-break).
+--   * No division by the portfolio value, so a zero/negative total is safe and
+--     yields no NaN/Infinity. No holdings above dust and no targets -> 0 rows.
+DROP FUNCTION IF EXISTS portfolio_rebalance_sql(DATE, JSONB, DOUBLE PRECISION, DOUBLE PRECISION);
+CREATE OR REPLACE FUNCTION portfolio_rebalance_sql(
+    p_as_of_date         DATE,
+    p_targets            JSONB,       -- [{"asset":"AAA","target_pct":60}, ...]
+    p_hold_threshold_pct DOUBLE PRECISION,
+    p_dust_threshold_pct DOUBLE PRECISION
+)
+RETURNS TABLE (
+    asset                 TEXT,
+    current_pct           DOUBLE PRECISION,
+    target_pct            DOUBLE PRECISION,
+    drift_pct             DOUBLE PRECISION,
+    current_value_usd     DOUBLE PRECISION,
+    target_value_usd      DOUBLE PRECISION,
+    suggested_delta_usd   DOUBLE PRECISION,
+    action                TEXT,
+    total_portfolio_value DOUBLE PRECISION,
+    total_absolute_drift  DOUBLE PRECISION
+)
+LANGUAGE sql
+STABLE
+AS $$
+    WITH alloc AS (
+        SELECT a.asset, a.value_usd, a.allocation_pct
+        FROM portfolio_allocation_sql(p_as_of_date) a
+    ),
+    totals AS (
+        SELECT COALESCE(round(SUM(a.value_usd)::numeric, 2), 0)::double precision AS total_portfolio_value
+        FROM alloc a
+    ),
+    visible AS (
+        SELECT a.asset, a.value_usd, a.allocation_pct
+        FROM alloc a
+        WHERE abs(a.allocation_pct) >= p_dust_threshold_pct
+    ),
+    target_rows AS (
+        SELECT
+            upper(e.elem->>'asset') AS asset,
+            COALESCE((e.elem->>'target_pct')::double precision, 0) AS target_pct,
+            e.ord
+        FROM jsonb_array_elements(COALESCE(p_targets, '[]'::jsonb)) WITH ORDINALITY AS e(elem, ord)
+    ),
+    targets AS (
+        SELECT DISTINCT ON (asset) asset, target_pct
+        FROM target_rows
+        ORDER BY asset, ord DESC
+    ),
+    joined AS (
+        SELECT
+            COALESCE(v.asset, t.asset) AS asset,
+            COALESCE(v.allocation_pct, 0) AS current_pct,
+            COALESCE(t.target_pct, 0) AS target_pct,
+            COALESCE(v.value_usd, 0) AS current_value_usd
+        FROM visible v
+        FULL OUTER JOIN targets t ON v.asset = t.asset
+    ),
+    computed AS (
+        SELECT
+            j.asset,
+            j.current_pct,
+            j.target_pct,
+            (j.current_pct - j.target_pct) AS drift_pct,
+            j.current_value_usd,
+            (j.target_pct / 100.0 * tot.total_portfolio_value) AS target_value_usd,
+            ((j.target_pct / 100.0 * tot.total_portfolio_value) - j.current_value_usd) AS suggested_delta_usd,
+            CASE
+                WHEN abs(j.current_pct - j.target_pct) < p_hold_threshold_pct THEN 'HOLD'
+                WHEN ((j.target_pct / 100.0 * tot.total_portfolio_value) - j.current_value_usd) > 0 THEN 'BUY'
+                ELSE 'SELL'
+            END AS action,
+            tot.total_portfolio_value
+        FROM joined j
+        CROSS JOIN totals tot
+    ),
+    rounded AS (
+        SELECT
+            c.asset,
+            round(c.current_pct::numeric, 2)::double precision AS current_pct,
+            c.target_pct,
+            round(c.drift_pct::numeric, 2)::double precision AS drift_pct,
+            round(c.current_value_usd::numeric, 2)::double precision AS current_value_usd,
+            round(c.target_value_usd::numeric, 2)::double precision AS target_value_usd,
+            round(c.suggested_delta_usd::numeric, 2)::double precision AS suggested_delta_usd,
+            c.action,
+            c.total_portfolio_value
+        FROM computed c
+    ),
+    with_total AS (
+        SELECT
+            r.asset,
+            r.current_pct,
+            r.target_pct,
+            r.drift_pct,
+            r.current_value_usd,
+            r.target_value_usd,
+            r.suggested_delta_usd,
+            r.action,
+            r.total_portfolio_value,
+            COALESCE(round((SUM(abs(r.drift_pct)) OVER ())::numeric, 2), 0)::double precision AS total_absolute_drift
+        FROM rounded r
+    )
+    SELECT
+        w.asset,
+        w.current_pct,
+        w.target_pct,
+        w.drift_pct,
+        w.current_value_usd,
+        w.target_value_usd,
+        w.suggested_delta_usd,
+        w.action,
+        w.total_portfolio_value,
+        w.total_absolute_drift
+    FROM with_total w
+    ORDER BY abs(w.drift_pct) DESC, w.asset ASC
+$$;
+
 -- Price existence guard for daily-returns recalculation.
 -- Iterates held (non-cash, non-zero quantity) assets as-of p_as_of_date and
 -- verifies that price_asof_sql returns a non-NULL price for every one.
