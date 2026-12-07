@@ -106,7 +106,7 @@ describe("recalculate", () => {
     mockQuerySingle.mockResolvedValue({ needs_recalc: true });
     mockQuery
       .mockResolvedValueOnce([]) // checkPricesStale
-      .mockResolvedValue([{ refresh_daily_returns_sql: 42 }]);
+      .mockResolvedValue([{ recalc_mode: "full", rows_affected: 42 }]);
     const { recalculate } = await import("../src/commands/recalculate.js");
     const result = await recalculate({ force: false });
     expect(result.rows_affected).toBe(42);
@@ -124,7 +124,7 @@ describe("recalculate", () => {
 
   test("force=true bypasses needs_recalc check and stale check", async () => {
     mockQuerySingle.mockResolvedValue({ needs_recalc: false });
-    mockQuery.mockResolvedValue([{ refresh_daily_returns_sql: 42 }]);
+    mockQuery.mockResolvedValue([{ recalc_mode: "full", rows_affected: 42 }]);
     const { recalculate } = await import("../src/commands/recalculate.js");
     const result = await recalculate({ force: true });
     expect(result.rows_affected).toBe(42);
@@ -142,7 +142,7 @@ describe("recalculate", () => {
 
   test("force=true bypasses stale price check and runs recalc", async () => {
     mockQuerySingle.mockResolvedValue({ needs_recalc: false });
-    mockQuery.mockResolvedValue([{ refresh_daily_returns_sql: 99 }]);
+    mockQuery.mockResolvedValue([{ recalc_mode: "full", rows_affected: 99 }]);
     const { recalculate } = await import("../src/commands/recalculate.js");
     const result = await recalculate({ force: true, maxAgeDays: 3 });
     expect(result.rows_affected).toBe(99);
@@ -153,10 +153,30 @@ describe("recalculate", () => {
     mockQuerySingle.mockResolvedValue({ needs_recalc: true });
     mockQuery
       .mockResolvedValueOnce([]) // checkPricesStale
-      .mockResolvedValue([{ refresh_daily_returns_sql: 10 }]);
+      .mockResolvedValue([{ recalc_mode: "partial", rows_affected: 10 }]);
     const { recalculate } = await import("../src/commands/recalculate.js");
     const result = await recalculate({ fromDateStr: "01-01-2026", force: false });
     expect(result.recalc_type).toBe("partial");
+    expect(result.rows_affected).toBe(10);
     expect(result.from_date).toBe("2026-01-01");
+  });
+
+  test("reports the mode sourced from SQL, not the from_date flag", async () => {
+    mockQuerySingle.mockResolvedValue({ needs_recalc: true });
+    mockQuery
+      .mockResolvedValueOnce([]) // checkPricesStale
+      .mockResolvedValue([{ recalc_mode: "full", rows_affected: 5 }]);
+    const { recalculate } = await import("../src/commands/recalculate.js");
+    const result = await recalculate({ fromDateStr: "2026-01-01", force: false });
+    expect(result.recalc_type).toBe("full");
+    expect(result.from_date).toBe("2026-01-01");
+    expect(mockQuery).toHaveBeenCalledWith(
+      expect.stringContaining("recalc_mode"),
+      ["2026-01-01"],
+    );
+    expect(mockQuery).toHaveBeenCalledWith(
+      expect.stringContaining("rows_affected"),
+      ["2026-01-01"],
+    );
   });
 });

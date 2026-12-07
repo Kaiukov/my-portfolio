@@ -17,6 +17,7 @@ AS $$
 DECLARE
     v_job_id BIGINT;
     v_rows INTEGER := 0;
+    v_mode TEXT;
     v_max_age INTEGER := 5;
     v_stale_count INTEGER;
     v_stale_tickers TEXT;
@@ -53,7 +54,11 @@ BEGIN
             END IF;
         END IF;
 
-        v_rows := refresh_daily_returns_sql(NULL);
+        SELECT r.rows_affected, r.recalc_mode
+          INTO v_rows, v_mode
+          FROM refresh_daily_returns_sql(NULL) r;
+
+        RAISE NOTICE 'job_recalculate: recalc_mode=% rows_affected=%', v_mode, v_rows;
 
         IF v_rows > 0 THEN
             INSERT INTO refresh_log (refresh_date, refresh_type, rows_affected)

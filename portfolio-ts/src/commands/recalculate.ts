@@ -87,11 +87,13 @@ export async function recalculate(params: {
     }
   }
 
-  const rows = await query<{ refresh_daily_returns_sql: number }>(
-    "SELECT refresh_daily_returns_sql($1) AS refresh_daily_returns_sql",
+  const rows = await query<{ recalc_mode: string; rows_affected: number }>(
+    "SELECT recalc_mode, rows_affected FROM refresh_daily_returns_sql($1)",
     [fromDate],
   );
-  const rowsAffected = Number(rows[0]?.refresh_daily_returns_sql ?? 0);
+  const rowsAffected = Number(rows[0]?.rows_affected ?? 0);
+  const recalcMode: "full" | "partial" =
+    rows[0]?.recalc_mode === "partial" ? "partial" : "full";
 
   if (rowsAffected > 0) {
     await query(
@@ -115,7 +117,7 @@ export async function recalculate(params: {
 
   return {
     rows_affected: rowsAffected,
-    recalc_type: fromDate ? "partial" : "full",
+    recalc_type: recalcMode,
     from_date: fromDate,
   };
 }
