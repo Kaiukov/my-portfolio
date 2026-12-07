@@ -411,6 +411,162 @@ MAYBE_SKIP("integration: decomposition reconciliation (#378 §2)", () => {
     },
     30000,
   );
+
+  test(
+    "case 8 — non-cash exchange: cost basis transfers to the target lot, residual 0",
+    async () => {
+      // Hand derivation: BUY 10 AAA @100 = 1000 cost; swap 10 AAA -> 10 BBB at 150
+      // = 1500 market value. End NAV 9000 cash + 1500 BBB = 10500 vs 10000 start.
+      // The swap is non-taxable: BBB keeps the 1000 basis, so all 500 is unrealized.
+      await runCase(
+        `
+        INSERT INTO transactions (date, asset, action, quantity, price, fees, currency, fee_currency, exchange_group_id)
+        VALUES
+          ('2024-01-02', 'USD', 'DEPOSIT', 10000, NULL, 0, 'USD', NULL, NULL),
+          ('2024-01-02', 'AAA', 'BUY', 10, 100, 0, 'USD', 'USD', NULL),
+          ('2024-03-01', 'AAA', 'EXCHANGE_FROM', 10, NULL, 0, '', NULL, 'g1'),
+          ('2024-03-01', 'BBB', 'EXCHANGE_TO', 10, NULL, 0, '', NULL, 'g1');
+        INSERT INTO prices (ticker, date, price) VALUES
+          ('AAA', '2024-01-02', 100),
+          ('AAA', '2024-03-01', 100),
+          ('BBB', '2024-03-01', 150),
+          ('BBB', '2024-04-01', 150);
+        `,
+        "2024-04-01",
+        {
+          total_growth_usd: 500,
+          from_contributions_usd: 0,
+          from_returns_usd: 500,
+          total_income: 0,
+          from_fx_usd: 0,
+          total_fees_and_taxes: 0,
+          total_embedded_trade_fees: 0,
+          initial_value: 10000,
+          current_value: 10500,
+        },
+        async (_row, tx) => {
+          const [status] = (await tx.unsafe(
+            `SELECT * FROM portfolio_status_sql('2024-04-01')`,
+          )) as any[];
+          expectCents(status.realized_gain, 0);
+          expectCents(status.unrealized_gain, 500);
+          expectCents(status.cost_basis, 1000);
+
+          // The exchange legs move holdings only: no phantom USD entered the cash bucket.
+          const allocation = (await tx.unsafe(
+            `SELECT asset, net_quantity, value_usd FROM portfolio_allocation_sql('2024-04-01')`,
+          )) as any[];
+          const usd = allocation.find((r) => r.asset === "USD");
+          const bbb = allocation.find((r) => r.asset === "BBB");
+          expectCents(usd?.value_usd, 9000);
+          expectCents(bbb?.net_quantity, 10);
+          expectCents(bbb?.value_usd, 1500);
+        },
+      );
+    },
+    30000,
+  );
+
+  test(
+    "case 9 — cash TRANSFER is attributed to contributions, residual 0",
+    async () => {
+      // Hand derivation: the ledger stores only the inflow side of a transfer, so it
+      // behaves as money entering the tracked universe: 10000 + 500 = 10500.
+      await runCase(
+        `
+        INSERT INTO transactions (date, asset, action, quantity, price, fees, currency, fee_currency, account)
+        VALUES
+          ('2024-01-02', 'USD', 'DEPOSIT', 10000, NULL, 0, 'USD', NULL, NULL),
+          ('2024-05-01', 'USD', 'TRANSFER', 500, NULL, 0, 'USD', NULL, 'broker_b');
+        INSERT INTO prices (ticker, date, price) VALUES ('SPY', '2024-01-02', 100);
+        `,
+        "2024-06-01",
+        {
+          total_growth_usd: 500,
+          from_contributions_usd: 500,
+          from_returns_usd: 0,
+          total_income: 0,
+          from_fx_usd: 0,
+          total_fees_and_taxes: 0,
+          total_embedded_trade_fees: 0,
+          initial_value: 10000,
+          current_value: 10500,
+        },
+        async (_row, tx) => {
+          // status still excludes TRANSFER from net_contributions (TWR/XIRR semantics).
+          const [status] = (await tx.unsafe(
+            `SELECT * FROM portfolio_status_sql('2024-06-01')`,
+          )) as any[];
+          expectCents(status.deposits, 10000);
+          expectCents(status.total_invested, 10000);
+
+          const [cash] = (await tx.unsafe(
+            `SELECT usd_value FROM portfolio_cash_sql('2024-06-01') WHERE cash_key = 'USD'`,
+          )) as any[];
+          expectCents(cash?.usd_value, 10500);
+        },
+      );
+    },
+    30000,
+  );
+
+  test(
+    "case 10 — exchange group is atomic: reversed leg order, multiple source lots, later SELL",
+    async () => {
+      // Hand derivation: AAA 10@100 + CCC 10@200 = 3000 cost pooled into 5 DDD.
+      // The EXCHANGE_TO row is inserted before its sources on purpose.
+      // DDD price 600 -> basis 3000; SELL 2 DDD @700 realizes 200 and leaves 3 @600.
+      // End NAV 8400 cash + 2100 DDD = 10500 vs 10000 start; returns 500 = 200 + 300.
+      await runCase(
+        `
+        INSERT INTO transactions (date, asset, action, quantity, price, fees, currency, fee_currency, exchange_group_id)
+        VALUES
+          ('2024-01-02', 'USD', 'DEPOSIT', 10000, NULL, 0, 'USD', NULL, NULL),
+          ('2024-01-02', 'AAA', 'BUY', 10, 100, 0, 'USD', 'USD', NULL),
+          ('2024-01-02', 'CCC', 'BUY', 10, 200, 0, 'USD', 'USD', NULL),
+          ('2024-02-01', 'DDD', 'EXCHANGE_TO', 5, NULL, 0, '', NULL, 'gA'),
+          ('2024-02-01', 'AAA', 'EXCHANGE_FROM', 10, NULL, 0, '', NULL, 'gA'),
+          ('2024-02-01', 'CCC', 'EXCHANGE_FROM', 10, NULL, 0, '', NULL, 'gA'),
+          ('2024-03-01', 'DDD', 'SELL', 2, 700, 0, 'USD', 'USD', NULL);
+        INSERT INTO prices (ticker, date, price) VALUES
+          ('AAA', '2024-01-02', 100), ('CCC', '2024-01-02', 200),
+          ('AAA', '2024-02-01', 100), ('CCC', '2024-02-01', 200), ('DDD', '2024-02-01', 600),
+          ('DDD', '2024-03-01', 700), ('DDD', '2024-04-01', 700);
+        `,
+        "2024-04-01",
+        {
+          total_growth_usd: 500,
+          from_contributions_usd: 0,
+          from_returns_usd: 500,
+          total_income: 0,
+          from_fx_usd: 0,
+          total_fees_and_taxes: 0,
+          total_embedded_trade_fees: 0,
+          initial_value: 10000,
+          current_value: 10500,
+        },
+        async (_row, tx) => {
+          const [status] = (await tx.unsafe(
+            `SELECT * FROM portfolio_status_sql('2024-04-01')`,
+          )) as any[];
+          expectCents(status.cost_basis, 1800);
+          expectCents(status.realized_gain, 200);
+          expectCents(status.unrealized_gain, 300);
+
+          const gains = (await tx.unsafe(
+            `SELECT asset, sell_quantity, proceeds_usd, cost_basis_usd, realized_gain
+             FROM portfolio_realized_gains_sql(NULL, '2024-04-01', NULL)`,
+          )) as any[];
+          expect(gains).toHaveLength(1);
+          expectCents(gains[0].sell_quantity, 2);
+          expectCents(gains[0].proceeds_usd, 1400);
+          expectCents(gains[0].cost_basis_usd, 1200);
+          expectCents(gains[0].realized_gain, 200);
+        },
+      );
+    },
+    30000,
+  );
 });
 
 describe("decomposition — CLI JSON contract", () => {

@@ -86,6 +86,12 @@
 
 TRANSFER is intentionally excluded from net_contributions: it represents an internal movement of funds between accounts already within the tracked portfolio universe. Use DEPOSIT for external contributions.
 
+Because the ledger records only the inflow side (`quantity > 0`, cash always increases) and has no
+matching outflow leg, an unpaired `TRANSFER` is indistinguishable from external money entering the
+tracked universe. `portfolio_decomposition_sql` therefore attributes `TRANSFER` to
+`from_contributions_usd`; `TRANSFER` stays out of TWR/XIRR cash flows and out of
+`portfolio_status_sql.net_contributions`.
+
 ---
 
 ## TRANSFER Semantics
