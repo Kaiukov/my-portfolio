@@ -1,4 +1,4 @@
-import { query } from "../db.js";
+import { query, querySingle } from "../db.js";
 
 export interface CashRow {
   cash_key: string;
@@ -40,7 +40,11 @@ export async function getCash(asOfDate?: string): Promise<CashResult> {
     usd_value: num(r["usd_value"]),
   }));
 
-  const total_usd = cashRows.reduce((sum, r) => sum + r.usd_value, 0);
+  const totalRow = await querySingle<{ total_usd: unknown }>(
+    "SELECT portfolio_cash_total_sql($1) AS total_usd",
+    [actualDate],
+  );
+  const total_usd = num(totalRow?.total_usd);
 
   return { as_of_date: actualDate, total_usd, rows: cashRows };
 }

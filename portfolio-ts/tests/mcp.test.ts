@@ -86,6 +86,14 @@ function freshStaleEmpty() {
 //   1. querySingle MAX(date) -> 2. querySingle needs_recalc()
 //   3. query checkpoints     -> 4. query stale tickers
 function setupFreshnessDb() {
+  // Persistent fallback for the two-call business totals; freshness itself is
+  // still queued below so tests that add their own business replies afterwards
+  // consume them in the expected order.
+  mockDbQuerySingle.mockImplementation((sql: string) => {
+    if (sql.includes("portfolio_cash_total_sql")) return Promise.resolve({ total_usd: 8300 });
+    if (sql.includes("portfolio_value_asof_sql")) return Promise.resolve({ portfolio_value: 2400 });
+    return Promise.resolve(null);
+  });
   mockDbQuerySingle.mockResolvedValueOnce(freshQuerySingleRow("2026-01-20"));
   mockDbQuerySingle.mockResolvedValueOnce({ needs_recalc: false });
   mockDbQuery.mockResolvedValueOnce(freshCoverageEmpty());

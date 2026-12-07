@@ -70,6 +70,9 @@ describe("Cross-command consistency — TS adapter wiring (#87)", () => {
     mockQuery.mockReset();
     mockQuerySingle.mockResolvedValueOnce(makeStatusRow());
     mockQuery.mockResolvedValueOnce(makeAllocationRows());
+    mockQuerySingle.mockResolvedValueOnce({
+      portfolio_value: makeAllocationRows().reduce((s: number, r) => s + Number(r.value_usd), 0),
+    });
     mockQuerySingle.mockResolvedValueOnce(makeSummaryRow());
 
     const { getStatus } = await import("../src/commands/status.js");
@@ -82,7 +85,7 @@ describe("Cross-command consistency — TS adapter wiring (#87)", () => {
 
     const statusCall = mockQuerySingle.mock.calls[0];
     const allocCall = mockQuery.mock.calls[0];
-    const summaryCall = mockQuerySingle.mock.calls[1];
+    const summaryCall = mockQuerySingle.mock.calls[2];
 
     expect(statusCall[1]).toEqual([CONSISTENT_DATE]);
     expect(allocCall[1]).toEqual([CONSISTENT_DATE]);
@@ -94,6 +97,9 @@ describe("Cross-command consistency — TS adapter wiring (#87)", () => {
     mockQuery.mockReset();
     mockQuerySingle.mockResolvedValueOnce(makeStatusRow());
     mockQuery.mockResolvedValueOnce(makeAllocationRows());
+    mockQuerySingle.mockResolvedValueOnce({
+      portfolio_value: makeAllocationRows().reduce((s: number, r) => s + Number(r.value_usd), 0),
+    });
     mockQuerySingle.mockResolvedValueOnce(makeSummaryRow());
 
     const { getStatus } = await import("../src/commands/status.js");
@@ -106,7 +112,8 @@ describe("Cross-command consistency — TS adapter wiring (#87)", () => {
 
     const statusSql = String(mockQuerySingle.mock.calls[0][0]);
     const allocSql = String(mockQuery.mock.calls[0][0]);
-    const summarySql = String(mockQuerySingle.mock.calls[1][0]);
+    expect(String(mockQuerySingle.mock.calls[1][0])).toContain("portfolio_value_asof_sql");
+    const summarySql = String(mockQuerySingle.mock.calls[2][0]);
 
     expect(statusSql).toContain("portfolio_status_sql");
     expect(allocSql).toContain("portfolio_allocation_sql");
@@ -118,6 +125,9 @@ describe("Cross-command consistency — TS adapter wiring (#87)", () => {
     mockQuery.mockReset();
     mockQuerySingle.mockResolvedValueOnce(makeStatusRow());
     mockQuery.mockResolvedValueOnce(makeAllocationRows());
+    mockQuerySingle.mockResolvedValueOnce({
+      portfolio_value: makeAllocationRows().reduce((s: number, r) => s + Number(r.value_usd), 0),
+    });
     mockQuerySingle.mockResolvedValueOnce(makeSummaryRow());
 
     const { getStatus } = await import("../src/commands/status.js");
