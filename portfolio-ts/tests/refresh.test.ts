@@ -112,8 +112,8 @@ function configureRefreshDbMocks(options: {
     if (sql.includes("price_asof_stale_sql")) {
       return Promise.resolve(staleBlock ? [{ ticker: "AAPL" }] : []);
     }
-    if (sql.includes("SELECT refresh_daily_returns_sql($1) AS refresh_daily_returns_sql")) {
-      return Promise.resolve([{ refresh_daily_returns_sql: 10 }]);
+    if (sql.includes("SELECT recalc_mode, rows_affected FROM refresh_daily_returns_sql($1)")) {
+      return Promise.resolve([{ recalc_mode: "full", rows_affected: 10 }]);
     }
     return Promise.resolve([]);
   });
