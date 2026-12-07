@@ -264,6 +264,43 @@ MAYBE_DB("integration: portfolio_rebalance_sql", () => {
   );
 
   test(
+    "unrounded portfolio total feeds target values (parity with the former TS path)",
+    async () => {
+      // Raw total 100.006: the former TypeScript used this unrounded sum, so a
+      // 50% target is 50.003 -> 50.00, not round(100.01) * 0.5 = 50.005 -> 50.01.
+      const fractionalFixture: TempFixture = {
+        tx: `
+          INSERT INTO transactions (date, asset, action, quantity, price, fees, currency, fee_currency)
+          VALUES
+            ('2026-08-01', 'USD', 'DEPOSIT', 100.006, NULL, 0, 'USD', NULL),
+            ('2026-08-01', 'FRACA', 'BUY', 1, 50.003, 0, 'USD', NULL),
+            ('2026-08-01', 'FRACB', 'BUY', 1, 50.003, 0, 'USD', NULL)
+        `,
+        prices: `
+          INSERT INTO prices (date, ticker, price)
+          VALUES ('2026-07-31', 'FRACA', 50.003), ('2026-07-31', 'FRACB', 50.003)
+        `,
+      };
+
+      await withTempFixture(fractionalFixture, async (tx) => {
+        const rows = await callRebalance(tx, "2026-08-02", [
+          { asset: "FRACA", target_pct: 50 },
+          { asset: "FRACB", target_pct: 50 },
+        ]);
+        const a = rows.find((r) => r.asset === "FRACA")!;
+        const b = rows.find((r) => r.asset === "FRACB")!;
+        expect(Number(a.total_portfolio_value)).toBe(100.01);
+        expect(Number(a.current_value_usd)).toBe(50);
+        expect(Number(a.target_value_usd)).toBe(50);
+        expect(Number(a.suggested_delta_usd)).toBe(0);
+        expect(a.action).toBe("HOLD");
+        expect(Number(b.target_value_usd)).toBe(50);
+      });
+    },
+    { timeout: 15000 },
+  );
+
+  test(
     "HOLD boundary uses unrounded drift, emits 2-dp rounded drift",
     async () => {
       const holdFixture: TempFixture = {

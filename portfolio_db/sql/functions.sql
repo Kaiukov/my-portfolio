@@ -1117,7 +1117,10 @@ AS $$
         FROM portfolio_allocation_sql(p_as_of_date) a
     ),
     totals AS (
-        SELECT COALESCE(round(SUM(a.value_usd)::numeric, 2), 0)::double precision AS total_portfolio_value
+        -- total_raw feeds target_value/delta exactly as the former TypeScript did
+        -- (it used the unrounded sum); the emitted column is rounded to 2 dp.
+        SELECT
+            COALESCE(SUM(a.value_usd), 0)::double precision AS total_raw
         FROM alloc a
     ),
     visible AS (
@@ -1153,14 +1156,14 @@ AS $$
             j.target_pct,
             (j.current_pct - j.target_pct) AS drift_pct,
             j.current_value_usd,
-            (j.target_pct / 100.0 * tot.total_portfolio_value) AS target_value_usd,
-            ((j.target_pct / 100.0 * tot.total_portfolio_value) - j.current_value_usd) AS suggested_delta_usd,
+            (j.target_pct / 100.0 * tot.total_raw) AS target_value_usd,
+            ((j.target_pct / 100.0 * tot.total_raw) - j.current_value_usd) AS suggested_delta_usd,
             CASE
                 WHEN abs(j.current_pct - j.target_pct) < p_hold_threshold_pct THEN 'HOLD'
-                WHEN ((j.target_pct / 100.0 * tot.total_portfolio_value) - j.current_value_usd) > 0 THEN 'BUY'
+                WHEN ((j.target_pct / 100.0 * tot.total_raw) - j.current_value_usd) > 0 THEN 'BUY'
                 ELSE 'SELL'
             END AS action,
-            tot.total_portfolio_value
+            round(tot.total_raw::numeric, 2)::double precision AS total_portfolio_value
         FROM joined j
         CROSS JOIN totals tot
     ),
