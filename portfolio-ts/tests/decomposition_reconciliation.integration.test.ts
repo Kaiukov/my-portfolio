@@ -77,6 +77,8 @@ type Expected = {
   from_returns_usd: number;
   total_income: number;
   from_fx_usd: number;
+  from_conversion_spread_usd?: number;
+  from_conversion_spread_pct?: number | null;
   total_fees_and_taxes: number;
   total_embedded_trade_fees?: number;
   initial_value?: number;
@@ -115,6 +117,10 @@ async function runCase(
       expectCents(row.from_returns_usd, expected.from_returns_usd);
       expectCents(row.total_income, expected.total_income);
       expectCents(row.from_fx_usd, expected.from_fx_usd);
+      expectCents(
+        row.from_conversion_spread_usd,
+        expected.from_conversion_spread_usd ?? 0,
+      );
       expectCents(row.total_fees_and_taxes, expected.total_fees_and_taxes);
       expectCents(
         row.total_embedded_trade_fees,
@@ -135,13 +141,14 @@ async function runCase(
         expect(row.from_fx_pct).toBeNull();
       }
 
-      // Documented 5-term identity; from_returns is cent-rounded, so 0.01 tolerance.
+      // Documented 6-term identity; from_returns is cent-rounded, so 0.01 tolerance.
       const residual =
         Number(row.total_growth_usd) -
         (Number(row.from_contributions_usd) +
           Number(row.from_returns_usd) +
           Number(row.total_income) +
-          Number(row.from_fx_usd) -
+          Number(row.from_fx_usd) +
+          Number(row.from_conversion_spread_usd) -
           Number(row.total_fees_and_taxes));
       expect(residual).toBeLessThanOrEqual(0.01);
       expect(residual).toBeGreaterThanOrEqual(-0.01);
@@ -567,6 +574,242 @@ MAYBE_SKIP("integration: decomposition reconciliation (#378 §2)", () => {
     },
     30000,
   );
+
+  test(
+    "case 11 — cash conversion spread + same-day rate move (cross term)",
+    async () => {
+      // Hand derivation: EUR 1000 @1.00 + USD 10000 = 11000 start.
+      // End: EUR 500 @1.10 = 550 + USD 10505 = 11055, growth 55.
+      // fx = 1000*(1.02-1.00) + 500*(1.10-1.02) = 20 + 40 = 60 (the balance change
+      // happens on a day the rate also moves: the -500 EUR leg is valued at 1.02,
+      // not 1.00, so the cross term must not leak).
+      // conv = 505 - 500*1.02 = -5.
+      await runCase(
+        `
+        INSERT INTO transactions (date, asset, action, quantity, price, fees, currency, fee_currency, exchange_group_id)
+        VALUES
+          ('2024-01-02', 'USD', 'DEPOSIT', 10000, NULL, 0, 'USD', NULL, NULL),
+          ('2024-01-02', 'EUR', 'DEPOSIT', 1000, NULL, 0, 'EUR', NULL, NULL),
+          ('2024-02-01', 'EUR', 'EXCHANGE_FROM', -500, NULL, 0, 'EUR', NULL, 'g1'),
+          ('2024-02-01', 'USD', 'EXCHANGE_TO', 505, NULL, 0, 'USD', NULL, 'g1');
+        INSERT INTO prices (ticker, date, price) VALUES
+          ('EURUSD=X', '2024-01-02', 1.00),
+          ('EURUSD=X', '2024-02-01', 1.02),
+          ('EURUSD=X', '2024-03-01', 1.10);
+        `,
+        "2024-03-01",
+        {
+          total_growth_usd: 55,
+          from_contributions_usd: 0,
+          from_returns_usd: 0,
+          total_income: 0,
+          from_fx_usd: 60,
+          from_conversion_spread_usd: -5,
+          total_fees_and_taxes: 0,
+          initial_value: 11000,
+          current_value: 11055,
+        },
+        async (_row, tx) => {
+          const cash = (await tx.unsafe(
+            `SELECT cash_key, usd_value FROM portfolio_cash_sql('2024-03-01')`,
+          )) as any[];
+          const eur = cash.find((r) => r.cash_key === "EURUSD=X");
+          const usd = cash.find((r) => r.cash_key === "USD");
+          expectCents(eur?.usd_value, 550);
+          expectCents(usd?.usd_value, 10505);
+        },
+      );
+    },
+    30000,
+  );
+
+  test(
+    "case 12 — USDC round trip at par",
+    async () => {
+      // Hand derivation: stablecoins are 1:1 USD, so both legs of each group cancel;
+      // no component moves.
+      await runCase(
+        `
+        INSERT INTO transactions (date, asset, action, quantity, price, fees, currency, fee_currency, exchange_group_id)
+        VALUES
+          ('2024-01-02', 'USD', 'DEPOSIT', 10000, NULL, 0, 'USD', NULL, NULL),
+          ('2024-02-01', 'USD', 'EXCHANGE_FROM', -1000, NULL, 0, 'USD', NULL, 'g1'),
+          ('2024-02-01', 'USDC', 'EXCHANGE_TO', 1000, NULL, 0, 'USD', NULL, 'g1'),
+          ('2024-03-01', 'USDC', 'EXCHANGE_FROM', -1000, NULL, 0, 'USD', NULL, 'g2'),
+          ('2024-03-01', 'USD', 'EXCHANGE_TO', 1000, NULL, 0, 'USD', NULL, 'g2');
+        `,
+        "2024-04-01",
+        {
+          total_growth_usd: 0,
+          from_contributions_usd: 0,
+          from_returns_usd: 0,
+          total_income: 0,
+          from_fx_usd: 0,
+          from_conversion_spread_usd: 0,
+          total_fees_and_taxes: 0,
+          initial_value: 10000,
+          current_value: 10000,
+        },
+      );
+    },
+    30000,
+  );
+
+  test(
+    "case 13 — FX-denominated deposit whose rate drifts (drift lands in from_fx_usd, not contributions)",
+    async () => {
+      // Hand derivation: start 1000. End 1200 @1.10 = 1320, growth 320.
+      // contributions = 200*1.05 = 210 (deposit valued at its trade-date rate, NOT
+      // at the as-of rate). fx = 1000*(1.05-1.00) + 1200*(1.10-1.05) = 50 + 60 = 110.
+      await runCase(
+        `
+        INSERT INTO transactions (date, asset, action, quantity, price, fees, currency, fee_currency)
+        VALUES
+          ('2024-01-02', 'EUR', 'DEPOSIT', 1000, NULL, 0, 'EUR', NULL),
+          ('2024-02-10', 'EUR', 'DEPOSIT', 200, NULL, 0, 'EUR', NULL);
+        INSERT INTO prices (ticker, date, price) VALUES
+          ('EURUSD=X', '2024-01-02', 1.00),
+          ('EURUSD=X', '2024-02-10', 1.05),
+          ('EURUSD=X', '2024-03-01', 1.10);
+        `,
+        "2024-03-01",
+        {
+          total_growth_usd: 320,
+          from_contributions_usd: 210,
+          from_returns_usd: 0,
+          total_income: 0,
+          from_fx_usd: 110,
+          from_conversion_spread_usd: 0,
+          total_fees_and_taxes: 0,
+          initial_value: 1000,
+          current_value: 1320,
+        },
+      );
+    },
+    30000,
+  );
+
+  test(
+    "case 14 — FX dividend and FX-paid standalone FEE/TAX each attributed once",
+    async () => {
+      // Hand derivation: EUR balance 1000 -> 1050 -> 1035; end 1035 @1.10 = 1138.50
+      // + USD 10000 = 11138.50, growth 138.50.
+      // income = 50*1.05 = 52.50; fees = (10+5)*1.06 = 15.90.
+      // fx = 1000*0.05 + 1050*0.01 + 1035*0.04 = 50 + 10.50 + 41.40 = 101.90.
+      // No double count of the fee in income or fx.
+      await runCase(
+        `
+        INSERT INTO transactions (date, asset, action, quantity, price, fees, currency, fee_currency)
+        VALUES
+          ('2024-01-02', 'USD', 'DEPOSIT', 10000, NULL, 0, 'USD', NULL),
+          ('2024-01-02', 'EUR', 'DEPOSIT', 1000, NULL, 0, 'EUR', NULL),
+          ('2024-02-01', 'EUR', 'DIVIDEND', 50, NULL, 0, 'EUR', NULL),
+          ('2024-02-15', 'EUR', 'FEE', 10, NULL, 0, 'EUR', NULL),
+          ('2024-02-15', 'EUR', 'TAX', 5, NULL, 0, 'EUR', NULL);
+        INSERT INTO prices (ticker, date, price) VALUES
+          ('EURUSD=X', '2024-01-02', 1.00),
+          ('EURUSD=X', '2024-02-01', 1.05),
+          ('EURUSD=X', '2024-02-15', 1.06),
+          ('EURUSD=X', '2024-03-01', 1.10);
+        `,
+        "2024-03-01",
+        {
+          total_growth_usd: 138.5,
+          from_contributions_usd: 0,
+          from_returns_usd: 0,
+          total_income: 52.5,
+          from_fx_usd: 101.9,
+          from_conversion_spread_usd: 0,
+          total_fees_and_taxes: 15.9,
+          initial_value: 11000,
+          current_value: 11138.5,
+        },
+      );
+    },
+    30000,
+  );
+
+  test(
+    "case 15 — production-shape reduced fixture: 4 ungrouped legs + 5 grouped groups",
+    async () => {
+      // Per-pair spread arithmetic:
+      //   -1.8681 (ungrouped Feb) +0.2408 (ungrouped Apr 2) +1.0789 (ungrouped Apr 27)
+      //   +3.6623 (ungrouped May 1) -1.4083 (USD->EUR) +0.00 (USD->USDC)
+      //   +0.00 (USD->USDT) -3.7129 (EUR->USD) -2.7575 (USDT->USDC) = -4.7648
+      // Expected total from_conversion_spread_usd = -4.7647 (full precision).
+      await runCase(
+        `
+        INSERT INTO transactions (date, asset, action, quantity, price, fees, currency, fee_currency, exchange_group_id)
+        VALUES
+          ('2026-01-05', 'USD', 'DEPOSIT', 10000, NULL, 0, 'USD', NULL, NULL),
+          ('2026-01-05', 'EUR', 'DEPOSIT', 5000, NULL, 0, 'EUR', NULL, NULL),
+          ('2026-02-03', 'EURUSD=X', 'EXCHANGE_FROM', -849.12, NULL, 0, NULL, NULL, NULL),
+          ('2026-02-03', 'USD', 'EXCHANGE_TO', 1000.093536, NULL, 0, 'USD', NULL, NULL),
+          ('2026-04-02', 'EUR', 'EXCHANGE_FROM', -260.66, NULL, 0, 'EUR', NULL, NULL),
+          ('2026-04-02', 'USD', 'EXCHANGE_TO', 299.99984984, NULL, 0, 'USD', NULL, NULL),
+          ('2026-04-27', 'EURUSD=X', 'EXCHANGE_FROM', -269.72, NULL, 0, NULL, NULL, NULL),
+          ('2026-04-27', 'USD', 'EXCHANGE_TO', 305.86248, NULL, 0, 'USD', NULL, NULL),
+          ('2026-05-01', 'EURUSD=X', 'EXCHANGE_FROM', -851.69, NULL, 0, NULL, NULL, NULL),
+          ('2026-05-01', 'USD', 'EXCHANGE_TO', 1000.139567, NULL, 0, 'USD', NULL, NULL),
+          ('2026-06-03', 'USD', 'EXCHANGE_FROM', -306.5, NULL, 0, 'USD', NULL, '04664c53'),
+          ('2026-06-03', 'EURUSD=X', 'EXCHANGE_TO', 263.010102, NULL, 0, NULL, NULL, '04664c53'),
+          ('2026-06-03', 'USD', 'EXCHANGE_FROM', -248.66, NULL, 0, 'USD', NULL, '1ff0c8bc'),
+          ('2026-06-03', 'USDC', 'EXCHANGE_TO', 248.66, NULL, 0, 'USD', NULL, '1ff0c8bc'),
+          ('2026-06-03', 'USD', 'EXCHANGE_FROM', -2491.45, NULL, 0, 'USD', NULL, '53358318'),
+          ('2026-06-03', 'USDT', 'EXCHANGE_TO', 2491.45, NULL, 0, 'USD', NULL, '53358318'),
+          ('2026-06-03', 'EUR', 'EXCHANGE_FROM', -865.27, NULL, 0, 'EUR', NULL, 'fbff66df'),
+          ('2026-06-03', 'USD', 'EXCHANGE_TO', 1000.0002831664999, NULL, 0, 'USD', NULL, 'fbff66df'),
+          ('2026-11-02', 'USDT', 'EXCHANGE_FROM', -2091.75748, NULL, 0, 'USD', NULL, 'b3120821'),
+          ('2026-11-02', 'USDC', 'EXCHANGE_TO', 2089, NULL, 0, 'USD', NULL, 'b3120821'),
+          ('2026-06-03', 'EUR', 'DIVIDEND', 2.54, NULL, 0, 'EUR', NULL, NULL),
+          ('2026-08-21', 'EUR', 'FEE', 3.2, NULL, 0, 'EUR', NULL, NULL);
+        INSERT INTO prices (ticker, date, price) VALUES
+          ('EURUSD=X', '2026-01-05', 1.10),
+          ('EURUSD=X', '2026-02-03', 1.18),
+          ('EURUSD=X', '2026-04-02', 1.15),
+          ('EURUSD=X', '2026-04-27', 1.13),
+          ('EURUSD=X', '2026-05-01', 1.17),
+          ('EURUSD=X', '2026-06-03', 1.16),
+          ('EURUSD=X', '2026-11-30', 1.16);
+        `,
+        "2026-11-30",
+        {
+          total_growth_usd: 309.2708,
+          from_contributions_usd: 0,
+          from_returns_usd: 0,
+          total_income: 2.9464,
+          from_fx_usd: 314.8011,
+          from_conversion_spread_usd: -4.7647,
+          total_fees_and_taxes: 3.712,
+          initial_value: 15500,
+          current_value: 15809.2708,
+        },
+        async (row, tx) => {
+          // Independent recomputation of the conversion spread: sum per trading date
+          // (the component sums per leg). Grouping is irrelevant, so this must agree
+          // even though the four Feb–May legs have exchange_group_id IS NULL.
+          const [recomputed] = (await tx.unsafe(
+            `SELECT COALESCE(SUM(day_spread), 0.0) AS spread
+             FROM (
+               SELECT t.date,
+                      SUM(
+                        CASE WHEN upper(t.action) IN ('EXCHANGE_TO', 'EXCHANGE_FROM')
+                               AND is_cash_like_sql(t.asset)
+                             THEN cash_amount_to_usd_sql(t.asset, t.quantity, t.date)
+                             ELSE 0 END
+                      ) AS day_spread
+               FROM transactions t
+               WHERE t.date > (SELECT MIN(date) FROM daily_returns)
+                 AND t.date <= '2026-11-30'
+               GROUP BY t.date
+             ) d`,
+          )) as any[];
+          expectCents(recomputed.spread, Number(row.from_conversion_spread_usd));
+        },
+      );
+    },
+    30000,
+  );
 });
 
 describe("decomposition — CLI JSON contract", () => {
@@ -588,6 +831,8 @@ describe("decomposition — CLI JSON contract", () => {
       total_embedded_trade_fees: 10,
       from_fx_usd: 125.5,
       from_fx_pct: 2.5,
+      from_conversion_spread_usd: -4.25,
+      from_conversion_spread_pct: -0.1,
     });
 
     const mod = await import("../src/cli.js");
@@ -610,6 +855,8 @@ describe("decomposition — CLI JSON contract", () => {
     expect(output.meta).toBeDefined();
     expect(output.data.from_fx_usd).toBe(125.5);
     expect(output.data.from_fx_pct).toBe(2.5);
+    expect(output.data.from_conversion_spread_usd).toBe(-4.25);
+    expect(output.data.from_conversion_spread_pct).toBe(-0.1);
     expect(output.data.total_embedded_trade_fees).toBe(10);
 
     expect(Object.keys(output.data).sort()).toEqual(
@@ -618,6 +865,8 @@ describe("decomposition — CLI JSON contract", () => {
         "current_value",
         "from_contributions_pct",
         "from_contributions_usd",
+        "from_conversion_spread_pct",
+        "from_conversion_spread_usd",
         "from_fx_pct",
         "from_fx_usd",
         "from_returns_pct",

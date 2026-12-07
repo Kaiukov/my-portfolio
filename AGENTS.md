@@ -151,13 +151,15 @@ total_growth_usd = from_contributions_usd
                  + from_returns_usd
                  + total_income
                  + from_fx_usd
+                 + from_conversion_spread_usd
                  - total_fees_and_taxes
 ```
 
 - `from_contributions_usd` — net deposits/withdrawals delta over the window.
 - `from_returns_usd` — FIFO realized + unrealized P/L delta. It **excludes cash FX revaluation** (cash is not a FIFO lot) and is rounded to cents by `portfolio_fifo_metrics_sql`, so a residual within `0.01` is the documented tolerance.
 - `total_income` — dividends + interest delta.
-- `from_fx_usd` — revaluation of non-USD cash balances in the window (zero for USD-only portfolios, so the older 4-term identity still holds there).
+- `from_fx_usd` — revaluation of non-USD cash balances in the window (zero for USD-only portfolios, so the older 4-term identity still holds there). This term is `prev_balance * d_rate` only: every balance change is valued at the trade-date rate by its own component.
+- `from_conversion_spread_usd` — signed sum over cash↔cash `EXCHANGE_TO`/`EXCHANGE_FROM` legs in the window of each leg's USD value at the trade-date market rate (`cash_amount_to_usd_sql`). Negative = converting cost money (sold below / bought above the market quote); positive = favourable execution. It is not a `FEE` row: the ledger records two legs, the report owns the price difference. Grouping-agnostic: legs are summed individually, so `exchange_group_id IS NULL` legs are attributed identically to grouped ones. Non-cash `EXCHANGE_TO`/`EXCHANGE_FROM` legs are excluded on purpose — they are asset swaps handled atomically by `portfolio_fifo_metrics_sql` (PR #387), so their value difference is already inside `from_returns_usd`; adding them here would double-count. This is why `from_fx_usd` cannot hold it: the FX term is `prev_balance * d_rate` only, and a conversion was the one balance change with no component.
 - `total_fees_and_taxes` — only standalone `FEE`/`TAX` transactions in the window `(start_date, as_of]`.
 - `total_embedded_trade_fees` — informational only: BUY/SELL fees already netted inside `from_returns_usd`; it is not part of the identity. `total_fees_and_taxes + total_embedded_trade_fees` equals the old double-counting fee number.
 

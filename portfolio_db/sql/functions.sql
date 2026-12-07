@@ -3173,6 +3173,7 @@ $$ LANGUAGE plpgsql STABLE;
 --                      + from_returns_usd
 --                      + total_income
 --                      + from_fx_usd
+--                      + from_conversion_spread_usd
 --                      - total_fees_and_taxes
 --
 --   initial_value  = portfolio_value at the first daily_returns row (0 if none)
@@ -3192,6 +3193,24 @@ $$ LANGUAGE plpgsql STABLE;
 --                            swap's price move is returns, not a free acquisition.
 --   from_fx_usd            = revaluation of non-USD cash balances in the window.
 --                            FIFO never sees cash, so this cannot live in from_returns.
+--                            This term is prev_balance * d_rate only: every balance change
+--                            is valued at the trade-date rate by its own component.
+--   from_conversion_spread_usd = signed sum over cash<->cash EXCHANGE_TO/EXCHANGE_FROM legs
+--                            in the window of each leg's USD value at the trade-date market
+--                            rate (cash_amount_to_usd_sql). Negative = converting cost money
+--                            (sold below / bought above the market quote); positive =
+--                            favourable execution. It is NOT a FEE row: the ledger records
+--                            two legs, the report owns the price difference.
+--                            Grouping-agnostic: legs are summed individually, so
+--                            exchange_group_id IS NULL legs are attributed identically to
+--                            grouped ones. Non-cash EXCHANGE_TO/EXCHANGE_FROM legs are
+--                            excluded on purpose: they are asset swaps handled atomically by
+--                            portfolio_fifo_metrics_sql (PR #387), so their value difference
+--                            is already inside from_returns_usd; adding them here would
+--                            double-count. This is why from_fx_usd cannot hold it: the FX
+--                            term is prev_balance * d_rate only, and every balance change is
+--                            valued at the trade-date rate by its own component; a conversion
+--                            was the one balance change with no component.
 --   total_fees_and_taxes   = FEE + TAX transactions in the window (start_date, as_of].
 --                            BUY/SELL trade fees are NOT subtracted here: FIFO already
 --                            nets them into lot cost basis / realized proceeds, so
@@ -3214,7 +3233,9 @@ $$ LANGUAGE plpgsql STABLE;
 --   total_growth_usd = 0 -> percentage split is NULL to avoid a misleading 0/0
 --   signed split is preserved for negative growth as well
 --   from_returns_usd is rounded to cents by portfolio_fifo_metrics_sql, so a
---   residual within 0.01 is the documented tolerance.
+--   residual within 0.01 is the documented tolerance for that rounding. It is
+--   not a tolerance for cash conversions: those are attributed explicitly by
+--   from_conversion_spread_usd.
 DROP FUNCTION IF EXISTS portfolio_decomposition_sql(DATE) CASCADE;
 
 CREATE OR REPLACE FUNCTION portfolio_decomposition_sql(
@@ -3236,7 +3257,9 @@ RETURNS TABLE (
     total_fees_and_taxes      DOUBLE PRECISION,
     total_embedded_trade_fees DOUBLE PRECISION,
     from_fx_usd               DOUBLE PRECISION,
-    from_fx_pct               DOUBLE PRECISION
+    from_fx_pct               DOUBLE PRECISION,
+    from_conversion_spread_usd DOUBLE PRECISION,
+    from_conversion_spread_pct DOUBLE PRECISION
 )
 LANGUAGE sql
 STABLE
@@ -3285,7 +3308,13 @@ AS $$
                 CASE WHEN upper(t.action) = 'TRANSFER'
                      THEN cash_amount_to_usd_sql(t.asset, t.quantity, t.date)
                      ELSE 0 END
-            ), 0.0) AS transfers_in
+            ), 0.0) AS transfers_in,
+            COALESCE(SUM(
+                CASE WHEN upper(t.action) IN ('EXCHANGE_TO', 'EXCHANGE_FROM')
+                       AND is_cash_like_sql(t.asset)
+                     THEN cash_amount_to_usd_sql(t.asset, t.quantity, t.date)
+                     ELSE 0 END
+            ), 0.0) AS conversion_spread
         FROM transactions t
         CROSS JOIN start_info si
         WHERE si.start_date IS NOT NULL
@@ -3370,6 +3399,7 @@ AS $$
             COALESCE(se.income, 0.0) - COALESCE(ss.income, 0.0)                  AS total_income,
             wf.total_fees_and_taxes,
             wf.total_embedded_trade_fees,
+            wf.conversion_spread,
             ft.from_fx_usd,
             -- market_return = pure price/realized P/L over the window = delta of (realized + unrealized).
             -- Must NOT use portfolio_status_sql.total_gain here: that field is
@@ -3413,7 +3443,12 @@ AS $$
         CASE WHEN (p.current_value - p.initial_value) <> 0.0
              THEN p.from_fx_usd / (p.current_value - p.initial_value) * 100.0
              ELSE NULL::DOUBLE PRECISION
-        END                                                                                                            AS from_fx_pct
+        END                                                                                                            AS from_fx_pct,
+        p.conversion_spread                                                                                            AS from_conversion_spread_usd,
+        CASE WHEN (p.current_value - p.initial_value) <> 0.0
+             THEN p.conversion_spread / (p.current_value - p.initial_value) * 100.0
+             ELSE NULL::DOUBLE PRECISION
+        END                                                                                                            AS from_conversion_spread_pct
     FROM pieces p
 $$;
 
