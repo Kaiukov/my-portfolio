@@ -513,7 +513,7 @@ describe("mcpRead", () => {
 
   test("mwr returns correct envelope with freshness meta", async () => {
     setupFreshnessDb();
-    mockDbQuerySingle.mockResolvedValueOnce({ mwr: 0.1234 });
+    mockDbQuerySingle.mockResolvedValueOnce({ mwr: 0.1234, mwr_pct: 12.34 });
     mockDbQuerySingle.mockResolvedValueOnce({
       holding_count: 5, total_cash_usd: 5000, portfolio_value_usd: 25000,
       last_transaction_date: "2026-01-15", transaction_count: 42, as_of_date: "2026-01-15",

@@ -1974,6 +1974,8 @@ BEGIN
 END;
 $$;
 
+-- mwr stays the decimal IRR (XIRR convention); mwr_pct is the same IRR expressed in percent,
+-- rounded to 4 decimals, computed from that single solver run (no second XIRR call).
 -- Portfolio Money-Weighted Return (MWR / XIRR).
 -- Builds external cash-flow series from DEPOSIT/WITHDRAW transactions
 -- plus terminal portfolio market value, then solves for the annualized
@@ -1985,7 +1987,7 @@ $$;
 -- Returns annualized MWR as decimal. Returns NULL if insufficient data.
 DROP FUNCTION IF EXISTS portfolio_mwr_sql(DATE);
 CREATE OR REPLACE FUNCTION portfolio_mwr_sql(p_as_of_date DATE DEFAULT CURRENT_DATE)
-RETURNS DOUBLE PRECISION
+RETURNS TABLE(mwr DOUBLE PRECISION, mwr_pct DOUBLE PRECISION)
 LANGUAGE plpgsql
 STABLE
 AS $$
@@ -1996,6 +1998,7 @@ DECLARE
     term_value DOUBLE PRECISION;
     rec RECORD;
     i INTEGER := 0;
+    v_irr DOUBLE PRECISION;
 BEGIN
     flow_amounts := ARRAY[]::DOUBLE PRECISION[];
     flow_dates := ARRAY[]::DATE[];
@@ -2021,14 +2024,19 @@ BEGIN
     SELECT COALESCE(portfolio_value_asof_sql(p_as_of_date), 0) INTO term_value;
 
     IF term_value IS NULL OR term_value <= 0 OR i = 0 THEN
-        RETURN NULL;
+        RETURN QUERY SELECT NULL::DOUBLE PRECISION, NULL::DOUBLE PRECISION;
+        RETURN;
     END IF;
 
     i := i + 1;
     flow_amounts[i] := term_value;
     flow_dates[i] := p_as_of_date;
 
-    RETURN xirr_sql(flow_amounts, flow_dates);
+    v_irr := xirr_sql(flow_amounts, flow_dates);
+    RETURN QUERY
+        SELECT
+            v_irr,
+            round((v_irr * 100)::numeric, 4)::DOUBLE PRECISION;
 END;
 $$;
 

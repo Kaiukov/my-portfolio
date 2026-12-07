@@ -143,7 +143,7 @@ MAYBE_SKIP("integration: hard performance audit fixture (#226)", () => {
           expect(Number(perf.total_return_pct)).not.toBeCloseTo(Number(perf.time_weighted_return_pct), 4);
 
           const [mwr] = await tx.unsafe(
-            `SELECT portfolio_mwr_sql($1) AS mwr`,
+            `SELECT mwr FROM portfolio_mwr_sql($1)`,
             [EXPECTED.performance.end_date],
           ) as any[];
           expectClose(mwr.mwr, EXPECTED.mwr, 1e-6);
