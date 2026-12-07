@@ -1499,22 +1499,58 @@ AS $$
         FROM dr
         CROSS JOIN target t
     ),
+    -- Cash-flow-neutral drawdown, built on a wealth index of the validated daily investment returns.
+    -- investment_return EXCLUDES external cash flows (deposits, withdrawals) and INCLUDES fees and
+    -- taxes, exactly as used for time_weighted_return_pct; base currency is USD.
+    --   index[t]  = index[t-1] * (1 + investment_return[t] / 100)
+    --   peak[t]   = MAX(index[0..t])
+    --   dd_pct[t] = 100 * (1 - index[t] / peak[t])
+    -- max_drawdown = MAX(dd_pct); avg_drawdown = AVG(dd_pct) over observations with dd_pct > 0.
+    -- avg_drawdown_duration counts observations inside one drawdown run, not calendar days.
+    -- A total loss (investment_return <= -100) drives the index to 0 and dd_pct to exactly 100:
+    -- PostgreSQL raises on LN(0), so the log-space product is guarded by the total-loss flag and
+    -- must never be clamped to a positive epsilon (that would turn a 100% loss into less than 100%).
+    dr_log_returns AS (
+        SELECT
+            date,
+            COALESCE(investment_return, 0.0)                                AS investment_return,
+            COALESCE(investment_return, 0.0) <= -100.0                      AS is_total_loss
+        FROM dr
+    ),
+    wealth_index AS (
+        SELECT
+            date,
+            CASE
+                WHEN SUM(CASE WHEN is_total_loss THEN 1 ELSE 0 END) OVER (
+                         ORDER BY date
+                         ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+                     ) > 0
+                THEN 0.0
+                ELSE EXP(SUM(LN(
+                         CASE WHEN is_total_loss THEN 1.0 ELSE 1.0 + investment_return / 100.0 END
+                     )) OVER (
+                         ORDER BY date
+                         ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+                     ))
+            END AS index_value
+        FROM dr_log_returns
+    ),
     drawdowns AS (
         SELECT
             date,
-            portfolio_value,
-            MAX(portfolio_value) OVER (
+            index_value,
+            MAX(index_value) OVER (
                 ORDER BY date
                 ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-            ) AS running_max
-        FROM dr
+            ) AS peak
+        FROM wealth_index
     ),
     drawdown_values AS (
         SELECT
             date,
             CASE
-                WHEN running_max > 0 THEN ((running_max - portfolio_value) / running_max) * 100.0
-                ELSE 0.0
+                WHEN peak > 0 THEN (1.0 - index_value / peak) * 100.0
+                ELSE 100.0
             END AS drawdown
         FROM drawdowns
     ),
