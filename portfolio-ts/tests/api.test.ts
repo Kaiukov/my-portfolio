@@ -290,7 +290,7 @@ describe("handleRequest", () => {
       if (isFreshnessPriceQuery(sql)) {
         return Promise.resolve({ prices_as_of: freshness.prices_as_of });
       }
-      return Promise.resolve({ mwr: 0.15 });
+      return Promise.resolve({ mwr: 0.15, mwr_pct: 15 });
     });
     mockQuery.mockImplementation((sql: string) => {
       if (isFreshnessCoverageQuery(sql)) {
@@ -365,6 +365,7 @@ describe("handleRequest", () => {
       }
       return Promise.resolve({
         mwr: 0.15,
+        mwr_pct: 15,
       });
     });
     mockQuery.mockImplementation((sql: string) => {

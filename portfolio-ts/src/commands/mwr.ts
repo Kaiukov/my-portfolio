@@ -13,10 +13,6 @@ function num(val: unknown): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-function round4(val: number): number {
-  return Math.round(val * 10000) / 10000;
-}
-
 export async function getMwr(asOfDate?: string): Promise<MwrData> {
   const actualDate = asOfDate ?? new Date().toISOString().split("T")[0];
 
@@ -41,7 +37,7 @@ export async function getMwr(asOfDate?: string): Promise<MwrData> {
   }
 
   return {
-    mwr_pct: round4(mwrRaw * 100),
+    mwr_pct: num(row?.["mwr_pct"]),
     as_of_date: actualDate,
     portfolio_value: summary.portfolio_value_usd,
     note: "Money-Weighted Return (XIRR) — accounts for deposit/withdrawal timing",
