@@ -86,6 +86,21 @@ export interface PriceBar {
   volume: number | null;
 }
 
+export interface TechnicalSnapshot {
+  rsi_14: number | null;
+  ma_50: number | null;
+  ma_200: number | null;
+  price_vs_ma_50: number | null;
+  price_vs_ma_200: number | null;
+  ma_50_vs_ma_200: number | null;
+  ma_trend: string | null;
+  high_52w: number | null;
+  low_52w: number | null;
+  range_percent: number | null;
+  from_high: number | null;
+  premium_discount: number | null;
+}
+
 export interface RiskMetrics {
   beta: number | null;
   annual_volatility: number | null;

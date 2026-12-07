@@ -22,6 +22,7 @@ import type {
   PriceBar,
 } from "../src/asset_analysis/types.js";
 import { getAssetAnalysis } from "../src/commands/asset_analysis.js";
+import { querySingle } from "../src/db.js";
 import { ValidationError } from "../src/validators.js";
 
 const mockGetAssetAnalysis = mock(async () => makeAssetAnalysisData());
@@ -602,6 +603,44 @@ describe("asset analysis command", () => {
     expect(benchmarkWarning?.message).toContain("of 19 return observations");
     expect(trackingWarning).not.toBeUndefined();
     expect(trackingWarning?.message).toContain("of 19 return observations");
+  });
+
+  test("analyzeAsset maps the SQL technical snapshot into technicals and metrics", async () => {
+    const provider: AssetAnalysisProvider = {
+      fetchAnalysisInput: mock(async () => makeProviderResult()),
+    };
+    const querySingleMock = querySingle as unknown as {
+      mockImplementationOnce: (fn: () => Promise<unknown>) => void;
+      mockImplementation: (fn: () => Promise<unknown>) => void;
+    };
+    querySingleMock.mockImplementationOnce(async () => ({
+      rsi_14: 51.5,
+      ma_50: 100,
+      ma_200: null,
+      price_vs_ma_50: 2,
+      price_vs_ma_200: null,
+      ma_50_vs_ma_200: null,
+      ma_trend: "Insufficient data",
+      high_52w: null,
+      low_52w: null,
+      range_percent: null,
+      from_high: null,
+      premium_discount: 1.5,
+    }));
+
+    try {
+      const result = await analyzeAsset(
+        { ticker: "SPY", benchmark: "QQQ", asOfDate: "2026-06-05", riskFreeRate: 0.03 },
+        provider,
+      );
+
+      expect(result.technicals.rsi).toBe(51.5);
+      expect(result.technicals.ma50).toBe(100);
+      expect(result.technicals.ma_trend).toBe("Insufficient data");
+      expect(result.metrics.premium_discount).toBe(1.5);
+    } finally {
+      querySingleMock.mockImplementation(async () => null);
+    }
   });
 
   test("analyzeAsset resolves crypto annualization periods from asset kind", async () => {

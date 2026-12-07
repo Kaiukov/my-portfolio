@@ -136,23 +136,6 @@ function sma(values: number[], window: number): number[] {
   return result;
 }
 
-function wildersSmoothing(values: number[], period: number): number[] {
-  const result = new Array<number>(values.length).fill(NaN);
-  if (values.length < period) return result;
-
-  let seed = 0;
-  for (let index = 0; index < period; index++) seed += values[index];
-  let previous = seed / period;
-  result[period - 1] = previous;
-
-  for (let index = period; index < values.length; index++) {
-    previous = previous + (values[index] - previous) / period;
-    result[index] = previous;
-  }
-
-  return result;
-}
-
 export function priceReturns(prices: number[]): number[] {
   const returns: number[] = [];
   for (let index = 1; index < prices.length; index++) {
@@ -373,30 +356,6 @@ export function calculateKurtosis(returns: number[]): number | null {
   const sum = valid.reduce((acc, value) => acc + ((value - avg) / deviation) ** 4, 0);
   return ((n * (n + 1)) / ((n - 1) * (n - 2) * (n - 3))) * sum -
     ((3 * (n - 1) ** 2) / ((n - 2) * (n - 3)));
-}
-
-export function calculateRsi(
-  closes: number[],
-  period = 14,
-): number | null {
-  if (closes.length < period + 1) return null;
-  const gains = new Array<number>(closes.length - 1).fill(0);
-  const losses = new Array<number>(closes.length - 1).fill(0);
-
-  for (let index = 1; index < closes.length; index++) {
-    const change = closes[index] - closes[index - 1];
-    if (change > 0) gains[index - 1] = change;
-    else losses[index - 1] = -change;
-  }
-
-  const avgGains = wildersSmoothing(gains, period);
-  const avgLosses = wildersSmoothing(losses, period);
-  const latestGain = avgGains[avgGains.length - 1];
-  const latestLoss = avgLosses[avgLosses.length - 1];
-  if (!Number.isFinite(latestGain) || !Number.isFinite(latestLoss)) return null;
-  if (Math.abs(latestLoss) < EPSILON) return 100;
-  const rs = latestGain / latestLoss;
-  return 100 - 100 / (1 + rs);
 }
 
 export function interpretRsi(rsi: number | null): string | null {
@@ -733,28 +692,4 @@ export function calculateTrackingError(
     .filter((value) => Number.isFinite(value));
   if (excess.length < 10) return null;
   return std(excess, true) * Math.sqrt(annualizationPeriods);
-}
-
-export function calculatePremiumDiscount(
-  currentPrice: number,
-  navPrice: number | null,
-): number | null {
-  if (navPrice === null || Math.abs(navPrice) < EPSILON) return null;
-  return ((currentPrice - navPrice) / navPrice) * 100;
-}
-
-export function calculate52WeekRange(
-  currentPrice: number,
-  high52: number | null,
-  low52: number | null,
-): { rangePercent: number | null; fromHigh: number | null } {
-  if (high52 === null || low52 === null) return { rangePercent: null, fromHigh: null };
-  const range = high52 - low52;
-  if (Math.abs(range) < EPSILON || Math.abs(high52) < EPSILON) {
-    return { rangePercent: null, fromHigh: null };
-  }
-  return {
-    rangePercent: ((currentPrice - low52) / range) * 100,
-    fromHigh: ((high52 - currentPrice) / high52) * 100,
-  };
 }

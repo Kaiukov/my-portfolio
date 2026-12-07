@@ -21,10 +21,10 @@ export type {
   ResolvedAssetAnalysisRequest,
   RiskMetrics,
   TechnicalIndicators,
+  TechnicalSnapshot,
 } from "./types.js";
 export {
   alignReturnSeriesByDate,
-  calculate52WeekRange,
   calculateAnnualVolatility,
   calculateBeta,
   calculateCagr,
@@ -35,8 +35,6 @@ export {
   calculateMacd,
   calculateMaxDrawdown,
   calculateMovingAverages,
-  calculatePremiumDiscount,
-  calculateRsi,
   calculateSharpeRatio,
   calculateSkewness,
   calculateSortinoRatio,

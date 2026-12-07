@@ -1,7 +1,6 @@
 import type { PriceBar, RiskMetrics, TechnicalIndicators } from "./types.js";
 import {
   alignReturnSeriesByDate,
-  calculate52WeekRange,
   calculateAnnualVolatility,
   calculateBeta,
   calculateCagrFromBars,
@@ -10,9 +9,6 @@ import {
   calculateKurtosis,
   calculateMacd,
   calculateMaxDrawdown,
-  calculateMovingAverages,
-  calculatePremiumDiscount,
-  calculateRsi,
   calculateSharpeRatio,
   calculateSkewness,
   calculateSortinoRatio,
@@ -27,7 +23,7 @@ import {
   resolveAnnualizationPeriods,
   selectTrailingBarsWindow,
 } from "./math.js";
-import type { AssetType } from "./types.js";
+import type { AssetType, TechnicalSnapshot } from "./types.js";
 
 type AlignedSeriesSummary = {
   assetReturnCount: number;
@@ -56,6 +52,7 @@ export function computeAllMetrics(
   trackingBenchmarkTicker: string,
   assetType: AssetType,
   riskFreeRate: number,
+  technical: TechnicalSnapshot | null = null,
 ): {
   metrics: RiskMetrics;
   technicals: TechnicalIndicators;
@@ -98,9 +95,9 @@ export function computeAllMetrics(
     down_capture_ratio: null,
     tracking_error: null,
     tracking_error_benchmark: trackingBenchmarkTicker,
-    premium_discount: null,
-    fifty_two_week_range_percent: null,
-    fifty_two_week_percent_from_high: null,
+    premium_discount: technical?.premium_discount ?? null,
+    fifty_two_week_range_percent: technical?.range_percent ?? null,
+    fifty_two_week_percent_from_high: technical?.from_high ?? null,
   };
 
   if (benchmarkAligned.assetReturns.length >= 10) {
@@ -137,8 +134,7 @@ export function computeAllMetrics(
     metrics.calmar_ratio = calculateCalmarRatio(metrics.cagr_3y, calmarDrawdown.maxDd);
   }
 
-  const rsi = calculateRsi(closes);
-  const movingAverages = calculateMovingAverages(closes);
+  const rsi = technical?.rsi_14 ?? null;
   const macd = calculateMacd(closes);
   const williams = calculateWilliamsR(highs, lows, closes, [14, 2]);
   const stochastic = calculateStochastic(highs, lows, closes);
@@ -147,12 +143,12 @@ export function computeAllMetrics(
   const technicals: TechnicalIndicators = {
     rsi,
     rsi_signal: interpretRsi(rsi),
-    ma50: movingAverages.ma50,
-    ma200: movingAverages.ma200,
-    price_vs_ma50: movingAverages.priceVsMa50,
-    price_vs_ma200: movingAverages.priceVsMa200,
-    ma50_vs_ma200: movingAverages.ma50VsMa200,
-    ma_trend: movingAverages.maTrend,
+    ma50: technical?.ma_50 ?? null,
+    ma200: technical?.ma_200 ?? null,
+    price_vs_ma50: technical?.price_vs_ma_50 ?? null,
+    price_vs_ma200: technical?.price_vs_ma_200 ?? null,
+    ma50_vs_ma200: technical?.ma_50_vs_ma_200 ?? null,
+    ma_trend: technical?.ma_trend ?? null,
     macd: macd.macd,
     macd_signal: macd.macdSignal,
     macd_histogram: macd.macdHistogram,
@@ -177,19 +173,4 @@ export function computeAllMetrics(
       tracking: summarizeAlignment(priceBars, trackingAligned),
     },
   };
-}
-
-export function computePremiumDiscount(
-  currentPrice: number,
-  navPrice: number | null,
-): number | null {
-  return calculatePremiumDiscount(currentPrice, navPrice);
-}
-
-export function compute52WeekRange(
-  currentPrice: number,
-  high52: number | null,
-  low52: number | null,
-): { rangePercent: number | null; fromHigh: number | null } {
-  return calculate52WeekRange(currentPrice, high52, low52);
 }

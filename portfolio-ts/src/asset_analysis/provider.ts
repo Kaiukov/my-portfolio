@@ -1,4 +1,5 @@
 import YahooFinance from "yahoo-finance2";
+import { query } from "../db.js";
 import type {
   AnalysisIssue,
   AssetAnalysisProvider,
@@ -249,6 +250,40 @@ async function fetchChartBars(
   return mapChartQuotesToBars(result?.quotes, endDateInclusive);
 }
 
+// Best-effort persistence of fetched daily bars into asset_bars (single upsert).
+// Analysis must keep working when the database is unavailable, so failures are
+// swallowed here; the SQL indicators simply fall back to NULL.
+export async function persistAssetBars(
+  ticker: string,
+  bars: PriceBar[],
+  source = "yahoo",
+): Promise<void> {
+  if (bars.length === 0) return;
+  const values: unknown[] = [];
+  const tuples: string[] = [];
+  for (const bar of bars) {
+    const base = values.length;
+    tuples.push(`($${base + 1}, $${base + 2}::date, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}, $${base + 8})`);
+    values.push(ticker, bar.date, bar.open, bar.high, bar.low, bar.close, bar.volume, source);
+  }
+  try {
+    await query(
+      `INSERT INTO asset_bars (ticker, date, open, high, low, close, volume, source)
+       VALUES ${tuples.join(", ")}
+       ON CONFLICT (ticker, date) DO UPDATE SET
+         open = EXCLUDED.open,
+         high = EXCLUDED.high,
+         low = EXCLUDED.low,
+         close = EXCLUDED.close,
+         volume = EXCLUDED.volume,
+         source = EXCLUDED.source`,
+      values,
+    );
+  } catch {
+    // best-effort: analysis still returns the in-memory bars
+  }
+}
+
 function mapQuoteSummaryToAssetInfo(
   ticker: string,
   summary: YahooQuoteSummaryResult,
@@ -478,6 +513,13 @@ export function createYahooAssetAnalysisProvider(
           );
         }
       }
+
+      await Promise.all([
+        persistAssetBars(request.ticker, primaryBars),
+        persistAssetBars(request.ticker, historyBars),
+        persistAssetBars(request.benchmark, benchmarkBars),
+        persistAssetBars(request.trackingBenchmark, trackingBenchmarkBars),
+      ]);
 
       return {
         info,
