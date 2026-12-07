@@ -142,6 +142,27 @@ are cash-flow-neutral: they are derived from a wealth index built on `investment
 
 BUY/SELL fees are part of the financial model and must flow consistently through cash movement, cost basis, realized gain, and total profit. Standalone `FEE` transactions remain part of reporting totals.
 
+### Decomposition identity
+
+`portfolio_decomposition_sql` must satisfy exactly:
+
+```
+total_growth_usd = from_contributions_usd
+                 + from_returns_usd
+                 + total_income
+                 + from_fx_usd
+                 - total_fees_and_taxes
+```
+
+- `from_contributions_usd` — net deposits/withdrawals delta over the window.
+- `from_returns_usd` — FIFO realized + unrealized P/L delta. It **excludes cash FX revaluation** (cash is not a FIFO lot) and is rounded to cents by `portfolio_fifo_metrics_sql`, so a residual within `0.01` is the documented tolerance.
+- `total_income` — dividends + interest delta.
+- `from_fx_usd` — revaluation of non-USD cash balances in the window (zero for USD-only portfolios, so the older 4-term identity still holds there).
+- `total_fees_and_taxes` — only standalone `FEE`/`TAX` transactions in the window `(start_date, as_of]`.
+- `total_embedded_trade_fees` — informational only: BUY/SELL fees already netted inside `from_returns_usd`; it is not part of the identity. `total_fees_and_taxes + total_embedded_trade_fees` equals the old double-counting fee number.
+
+Trade fees are **not** subtracted a second time. FIFO already puts BUY fees into lot cost basis and subtracts SELL fees from proceeds, so subtracting the full `portfolio_status_sql` fee delta from growth would double-count them (the #378 §2 bug). Never compensate a residual by adjusting a component.
+
 ### Risk and benchmark math
 
 Risk metrics and monthly aggregation must use `investment_return`. Benchmark-relative metrics must be joined on `date`, not aligned by array position.
