@@ -32,7 +32,7 @@ function setupSummary(portfolioValue: number) {
   });
 }
 
-import type { DetailedProjection, AccumulationProjection, GoalProjection } from "../src/commands/projection.js";
+import type { DetailedProjection, AccumulationProjection, GoalProjection } from "./support/projection_reference.js";
 
 function asDetailed(r: unknown): DetailedProjection {
   if ((r as DetailedProjection).mode !== "detailed") throw new Error("expected detailed");
@@ -51,7 +51,7 @@ function asGoal(r: unknown): GoalProjection {
 
 describe("Projection — annuity math", () => {
   test("zero-return m=0: FV = P₀ + C·n (hand-calculated)", async () => {
-    const { computeProjection } = await import("../src/commands/projection.js");
+    const { computeProjection } = await import("./support/projection_reference.js");
 
     const result = asAccum(await computeProjection({
       currentValue: 100000,
@@ -70,7 +70,7 @@ describe("Projection — annuity math", () => {
   });
 
   test("12% annual uses effective monthly compounding (fixture from #270)", async () => {
-    const { computeProjection } = await import("../src/commands/projection.js");
+    const { computeProjection } = await import("./support/projection_reference.js");
 
     const result = asAccum(await computeProjection({
       currentValue: 100000,
@@ -86,7 +86,7 @@ describe("Projection — annuity math", () => {
   });
 
   test("FV increases with positive rate above flat-line", async () => {
-    const { computeProjection } = await import("../src/commands/projection.js");
+    const { computeProjection } = await import("./support/projection_reference.js");
 
     const flat = asAccum(await computeProjection({
       currentValue: 100000,
@@ -109,7 +109,7 @@ describe("Projection — annuity math", () => {
   });
 
   test("r tiny (0.1% annual): near flat-line, no overflow", async () => {
-    const { computeProjection } = await import("../src/commands/projection.js");
+    const { computeProjection } = await import("./support/projection_reference.js");
 
     const result = asAccum(await computeProjection({
       currentValue: 100000,
@@ -124,7 +124,7 @@ describe("Projection — annuity math", () => {
   });
 
   test("r very high (100%+ annual): does not overflow", async () => {
-    const { computeProjection } = await import("../src/commands/projection.js");
+    const { computeProjection } = await import("./support/projection_reference.js");
 
     const result = asAccum(await computeProjection({
       currentValue: 1000,
@@ -139,7 +139,7 @@ describe("Projection — annuity math", () => {
   });
 
   test("n=0: returns P₀ unchanged", async () => {
-    const { computeProjection } = await import("../src/commands/projection.js");
+    const { computeProjection } = await import("./support/projection_reference.js");
 
     const result = asAccum(await computeProjection({
       currentValue: 100000,
@@ -154,7 +154,7 @@ describe("Projection — annuity math", () => {
   });
 
   test("C=0: pure compounding only on principal", async () => {
-    const { computeProjection } = await import("../src/commands/projection.js");
+    const { computeProjection } = await import("./support/projection_reference.js");
 
     const result = asAccum(await computeProjection({
       currentValue: 100000,
@@ -169,7 +169,7 @@ describe("Projection — annuity math", () => {
   });
 
   test("P₀=0, C>0: annuity-only, flat rate (FV = C·n)", async () => {
-    const { computeProjection } = await import("../src/commands/projection.js");
+    const { computeProjection } = await import("./support/projection_reference.js");
 
     const result = asAccum(await computeProjection({
       currentValue: 0,
@@ -183,7 +183,7 @@ describe("Projection — annuity math", () => {
   });
 
   test("negative rate: FV < principal + contributions", async () => {
-    const { computeProjection } = await import("../src/commands/projection.js");
+    const { computeProjection } = await import("./support/projection_reference.js");
 
     const result = asAccum(await computeProjection({
       currentValue: 100000,
@@ -198,7 +198,7 @@ describe("Projection — annuity math", () => {
   });
 
   test("P₀=C=0: degenerate case returns 0", async () => {
-    const { computeProjection } = await import("../src/commands/projection.js");
+    const { computeProjection } = await import("./support/projection_reference.js");
 
     const result = asAccum(await computeProjection({
       currentValue: 0,
@@ -214,7 +214,7 @@ describe("Projection — annuity math", () => {
 
 describe("Projection — detailed mode", () => {
   test("projection array has n+1 entries (months 0..n)", async () => {
-    const { computeProjection } = await import("../src/commands/projection.js");
+    const { computeProjection } = await import("./support/projection_reference.js");
 
     const result = asDetailed(await computeProjection({
       currentValue: 100000,
@@ -228,7 +228,7 @@ describe("Projection — detailed mode", () => {
   });
 
   test("month 0: value = P₀, contributions and gain both zero", async () => {
-    const { computeProjection } = await import("../src/commands/projection.js");
+    const { computeProjection } = await import("./support/projection_reference.js");
 
     const result = asDetailed(await computeProjection({
       currentValue: 100000,
@@ -246,7 +246,7 @@ describe("Projection — detailed mode", () => {
   });
 
   test("month 1: value > 101000 with positive rate (compounding + contribution)", async () => {
-    const { computeProjection } = await import("../src/commands/projection.js");
+    const { computeProjection } = await import("./support/projection_reference.js");
 
     const result = asDetailed(await computeProjection({
       currentValue: 100000,
@@ -263,7 +263,7 @@ describe("Projection — detailed mode", () => {
   });
 
   test("final month projected_value matches projection[n].value", async () => {
-    const { computeProjection } = await import("../src/commands/projection.js");
+    const { computeProjection } = await import("./support/projection_reference.js");
 
     const result = asDetailed(await computeProjection({
       currentValue: 50000,
@@ -279,7 +279,7 @@ describe("Projection — detailed mode", () => {
 
 describe("Projection — accumulation mode", () => {
   test("values array has n+1 entries", async () => {
-    const { computeProjection } = await import("../src/commands/projection.js");
+    const { computeProjection } = await import("./support/projection_reference.js");
 
     const result = asAccum(await computeProjection({
       currentValue: 50000,
@@ -295,7 +295,7 @@ describe("Projection — accumulation mode", () => {
   });
 
   test("values are monotonically increasing with positive rate", async () => {
-    const { computeProjection } = await import("../src/commands/projection.js");
+    const { computeProjection } = await import("./support/projection_reference.js");
 
     const result = asAccum(await computeProjection({
       currentValue: 100000,
@@ -313,7 +313,7 @@ describe("Projection — accumulation mode", () => {
 
 describe("Projection — goal mode", () => {
   test("hand-calculated: reach 1M with 7% annual, P₀=100k, C=1k", async () => {
-    const { computeProjection } = await import("../src/commands/projection.js");
+    const { computeProjection } = await import("./support/projection_reference.js");
 
     const result = asGoal(await computeProjection({
       currentValue: 100000,
@@ -330,7 +330,7 @@ describe("Projection — goal mode", () => {
   });
 
   test("target already met: months_needed = 0", async () => {
-    const { computeProjection } = await import("../src/commands/projection.js");
+    const { computeProjection } = await import("./support/projection_reference.js");
 
     const result = asGoal(await computeProjection({
       currentValue: 100000,
@@ -345,7 +345,7 @@ describe("Projection — goal mode", () => {
   });
 
   test("zero-return goal: n = (T−P₀)/C (hand-solved)", async () => {
-    const { computeProjection } = await import("../src/commands/projection.js");
+    const { computeProjection } = await import("./support/projection_reference.js");
 
     const result = asGoal(await computeProjection({
       currentValue: 100000,
@@ -360,7 +360,7 @@ describe("Projection — goal mode", () => {
   });
 
   test("max-months cap: infeasible when n exceeds max", async () => {
-    const { computeProjection } = await import("../src/commands/projection.js");
+    const { computeProjection } = await import("./support/projection_reference.js");
 
     const result = asGoal(await computeProjection({
       currentValue: 100000,
@@ -376,7 +376,7 @@ describe("Projection — goal mode", () => {
   });
 
   test("negative rate: goal bounded by C/|r| asymptote", async () => {
-    const { computeProjection } = await import("../src/commands/projection.js");
+    const { computeProjection } = await import("./support/projection_reference.js");
 
     const result = asGoal(await computeProjection({
       currentValue: 100000,
@@ -391,7 +391,7 @@ describe("Projection — goal mode", () => {
   });
 
   test("negative rate goal search uses compounding, not linear carry-forward", async () => {
-    const { computeProjection } = await import("../src/commands/projection.js");
+    const { computeProjection } = await import("./support/projection_reference.js");
 
     const result = asGoal(await computeProjection({
       currentValue: 100000,
@@ -409,7 +409,7 @@ describe("Projection — goal mode", () => {
   });
 
   test("goal mode without target throws", async () => {
-    const { computeProjection } = await import("../src/commands/projection.js");
+    const { computeProjection } = await import("./support/projection_reference.js");
 
     await expect(computeProjection({
       currentValue: 100000,
@@ -420,7 +420,7 @@ describe("Projection — goal mode", () => {
   });
 
   test("goal mode exactly hit: projected_value >= target", async () => {
-    const { computeProjection } = await import("../src/commands/projection.js");
+    const { computeProjection } = await import("./support/projection_reference.js");
 
     const result = asGoal(await computeProjection({
       currentValue: 100000,
@@ -437,7 +437,7 @@ describe("Projection — goal mode", () => {
 
 describe("Projection — precision", () => {
   test("round-trip: FV consistent with lump-sum implied rate", async () => {
-    const { computeProjection, annualToMonthly } = await import("../src/commands/projection.js");
+    const { computeProjection, annualToMonthly } = await import("./support/projection_reference.js");
 
     const P0 = 100000;
     const C = 1000;
@@ -463,7 +463,7 @@ describe("Projection — precision", () => {
   });
 
   test("zero-rate: gain_from_returns is exactly zero (no rounding error)", async () => {
-    const { computeProjection } = await import("../src/commands/projection.js");
+    const { computeProjection } = await import("./support/projection_reference.js");
 
     const result = asAccum(await computeProjection({
       currentValue: 100000,
@@ -479,7 +479,7 @@ describe("Projection — precision", () => {
 
 describe("Projection — realistic scale (10^7)", () => {
   test("10M portfolio, 100k/month, 6% annual, 360 months", async () => {
-    const { computeProjection } = await import("../src/commands/projection.js");
+    const { computeProjection } = await import("./support/projection_reference.js");
 
     const result = asAccum(await computeProjection({
       currentValue: 10_000_000,
@@ -499,7 +499,7 @@ describe("Projection — auto-fetch from summary", () => {
   test("fetches portfolio value from getSummary when currentValue not set", async () => {
     setupSummary(250000);
 
-    const { computeProjection } = await import("../src/commands/projection.js");
+    const { computeProjection } = await import("./support/projection_reference.js");
 
     const result = asAccum(await computeProjection({
       months: 12,

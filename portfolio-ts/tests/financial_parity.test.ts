@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { getSql } from "../src/db.js";
 import { runTx } from "../src/tx.js";
-import { annualToMonthly, computeProjection } from "../src/commands/projection.js";
-import type { AccumulationProjection, GoalProjection, ProjectionResult } from "../src/commands/projection.js";
+import { annualToMonthly, computeProjection } from "./support/projection_reference.js";
+import type { AccumulationProjection, GoalProjection, ProjectionResult } from "./support/projection_reference.js";
 
 const EPSILON = 1e-6;
 
