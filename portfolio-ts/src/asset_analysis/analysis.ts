@@ -1,5 +1,6 @@
 import { ValidationError, parseDate } from "../validators.js";
-import { compute52WeekRange, computeAllMetrics, computePremiumDiscount } from "./metrics.js";
+import { computeAllMetrics } from "./metrics.js";
+import { fetchTechnicalSnapshot } from "./technical.js";
 import { resolveAnnualizationPeriods } from "./math.js";
 import {
   createYahooAssetAnalysisProvider,
@@ -183,6 +184,14 @@ export async function analyzeAsset(
     );
   }
 
+  const technicalSnapshot = await fetchTechnicalSnapshot({
+    ticker: request.ticker,
+    asOfDate: request.as_of_date,
+    lookbackDays: request.lookback_days,
+    currentPrice: fetched.info.current_price,
+    navPrice: fetched.info.nav_price,
+  });
+
   const { metrics, technicals, alignment } = computeAllMetrics(
     fetched.priceBars,
     fetched.historyBars,
@@ -191,6 +200,7 @@ export async function analyzeAsset(
     request.tracking_error_benchmark,
     fetched.info.type,
     request.risk_free_rate,
+    technicalSnapshot,
   );
 
   if (fetched.benchmarkBars.length < 2) {
@@ -226,18 +236,6 @@ export async function analyzeAsset(
         "tracking_error_benchmark",
       ),
     );
-  }
-
-  const currentPrice = fetched.info.current_price ?? fetched.priceBars[fetched.priceBars.length - 1]?.close ?? null;
-  if (currentPrice !== null) {
-    metrics.premium_discount = computePremiumDiscount(currentPrice, fetched.info.nav_price);
-    const range = compute52WeekRange(
-      currentPrice,
-      fetched.info.fifty_two_week_high,
-      fetched.info.fifty_two_week_low,
-    );
-    metrics.fifty_two_week_range_percent = range.rangePercent;
-    metrics.fifty_two_week_percent_from_high = range.fromHigh;
   }
 
   return {

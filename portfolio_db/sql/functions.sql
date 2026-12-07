@@ -3705,4 +3705,174 @@ BEGIN
 END;
 $$;
 
+-- Asset technical indicators (tranche 1) computed from persisted daily bars.
+-- Mirrors the TypeScript implementations removed in this change:
+--   * RSI(14): Wilder smoothing. The seed is the simple average of the first 14
+--     close-to-close changes, then avg = (prev * 13 + current) / 14. Fewer than
+--     15 closes -> NULL. A zero average loss (abs < 1e-10) -> 100.
+--   * Moving averages: trailing 50 / 200 closes inside the analysis window
+--     (date >= p_as_of_date - p_lookback_days). ma_50 NULL below 50 closes,
+--     ma_200 NULL below 200; ma_trend stays 'Insufficient data' until both exist.
+--   * 52-week high/low: closes inside the trailing calendar year
+--     (date >= p_as_of_date - interval '1 year'). range_percent / from_high are
+--     NULL for a zero range or a zero high.
+--   * premium_discount: (current - nav) / nav * 100; NULL when nav is NULL or zero.
+-- price_vs_ma_* uses the last analysis close; 52-week/premium use
+-- COALESCE(p_current_price, last analysis close) -- the quote price the provider
+-- already supplies.
+DROP FUNCTION IF EXISTS asset_technical_sql(TEXT, DATE, INTEGER, DOUBLE PRECISION, DOUBLE PRECISION) CASCADE;
+CREATE OR REPLACE FUNCTION asset_technical_sql(
+    p_ticker TEXT,
+    p_as_of_date DATE DEFAULT NULL,
+    p_lookback_days INTEGER DEFAULT 366,
+    p_current_price DOUBLE PRECISION DEFAULT NULL,
+    p_nav_price DOUBLE PRECISION DEFAULT NULL
+)
+RETURNS TABLE (
+    rsi_14 DOUBLE PRECISION,
+    ma_50 DOUBLE PRECISION,
+    ma_200 DOUBLE PRECISION,
+    price_vs_ma_50 DOUBLE PRECISION,
+    price_vs_ma_200 DOUBLE PRECISION,
+    ma_50_vs_ma_200 DOUBLE PRECISION,
+    ma_trend TEXT,
+    high_52w DOUBLE PRECISION,
+    low_52w DOUBLE PRECISION,
+    range_percent DOUBLE PRECISION,
+    from_high DOUBLE PRECISION,
+    premium_discount DOUBLE PRECISION
+)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_as_of DATE := COALESCE(p_as_of_date, CURRENT_DATE);
+    v_lookback INTEGER := GREATEST(COALESCE(p_lookback_days, 366), 1);
+    v_count INTEGER;
+    v_last_close DOUBLE PRECISION;
+    v_current DOUBLE PRECISION;
+    v_ma_50 DOUBLE PRECISION;
+    v_ma_200 DOUBLE PRECISION;
+    v_pv_50 DOUBLE PRECISION;
+    v_pv_200 DOUBLE PRECISION;
+    v_ma_cross DOUBLE PRECISION;
+    v_trend TEXT := 'Insufficient data';
+    v_high DOUBLE PRECISION;
+    v_low DOUBLE PRECISION;
+    v_range_pct DOUBLE PRECISION;
+    v_from_high DOUBLE PRECISION;
+    v_premium DOUBLE PRECISION;
+    v_rsi DOUBLE PRECISION;
+BEGIN
+    SELECT count(*) INTO v_count
+      FROM asset_bars b
+     WHERE b.ticker = p_ticker
+       AND b.date <= v_as_of
+       AND b.date >= v_as_of - v_lookback;
+
+    SELECT b.close INTO v_last_close
+      FROM asset_bars b
+     WHERE b.ticker = p_ticker
+       AND b.date <= v_as_of
+       AND b.date >= v_as_of - v_lookback
+     ORDER BY b.date DESC
+     LIMIT 1;
+
+    v_current := COALESCE(p_current_price, v_last_close);
+
+    IF v_count >= 50 THEN
+        SELECT avg(t.close) INTO v_ma_50
+          FROM (SELECT b.close
+                  FROM asset_bars b
+                 WHERE b.ticker = p_ticker
+                   AND b.date <= v_as_of
+                   AND b.date >= v_as_of - v_lookback
+                 ORDER BY b.date DESC
+                 LIMIT 50) t;
+    END IF;
+
+    IF v_count >= 200 THEN
+        SELECT avg(t.close) INTO v_ma_200
+          FROM (SELECT b.close
+                  FROM asset_bars b
+                 WHERE b.ticker = p_ticker
+                   AND b.date <= v_as_of
+                   AND b.date >= v_as_of - v_lookback
+                 ORDER BY b.date DESC
+                 LIMIT 200) t;
+    END IF;
+
+    IF v_ma_50 IS NOT NULL AND abs(v_ma_50) >= 1.0e-10 THEN
+        v_pv_50 := (v_last_close - v_ma_50) / v_ma_50 * 100.0;
+    END IF;
+    IF v_ma_200 IS NOT NULL AND abs(v_ma_200) >= 1.0e-10 THEN
+        v_pv_200 := (v_last_close - v_ma_200) / v_ma_200 * 100.0;
+        IF v_ma_50 IS NOT NULL THEN
+            v_ma_cross := (v_ma_50 - v_ma_200) / v_ma_200 * 100.0;
+        END IF;
+    END IF;
+    IF v_ma_50 IS NOT NULL AND v_ma_200 IS NOT NULL THEN
+        v_trend := CASE WHEN v_ma_50 > v_ma_200
+                        THEN 'Golden Cross (Bullish)'
+                        ELSE 'Death Cross (Bearish)' END;
+    END IF;
+
+    -- Wilder RSI(14) over the analysis window's closes.
+    WITH RECURSIVE window_bars AS (
+        SELECT b.date, b.close
+          FROM asset_bars b
+         WHERE b.ticker = p_ticker
+           AND b.date <= v_as_of
+           AND b.date >= v_as_of - v_lookback
+    ),
+    changes AS (
+        SELECT row_number() OVER (ORDER BY c.date) AS idx,
+               GREATEST(c.delta, 0.0) AS gain,
+               GREATEST(-c.delta, 0.0) AS loss
+          FROM (SELECT date, close - lag(close) OVER (ORDER BY date) AS delta
+                  FROM window_bars) c
+         WHERE c.delta IS NOT NULL
+    ),
+    seed AS (
+        SELECT count(*) AS n, avg(gain) AS ag, avg(loss) AS al
+          FROM changes
+         WHERE idx <= 14
+    ),
+    wilder(idx, ag, al) AS (
+        SELECT 14::BIGINT, ag, al FROM seed WHERE n = 14
+        UNION ALL
+        SELECT w.idx + 1,
+               (w.ag * 13.0 + c.gain) / 14.0,
+               (w.al * 13.0 + c.loss) / 14.0
+          FROM wilder w
+          JOIN changes c ON c.idx = w.idx + 1
+    )
+    SELECT CASE WHEN abs(al) < 1.0e-10 THEN 100.0
+                ELSE 100.0 - 100.0 / (1.0 + ag / al) END
+      INTO v_rsi
+      FROM wilder
+     ORDER BY idx DESC
+     LIMIT 1;
+
+    SELECT max(b.close), min(b.close) INTO v_high, v_low
+      FROM asset_bars b
+     WHERE b.ticker = p_ticker
+       AND b.date <= v_as_of
+       AND b.date >= v_as_of - INTERVAL '1 year';
+
+    IF v_high IS NOT NULL AND v_low IS NOT NULL AND v_current IS NOT NULL
+       AND abs(v_high - v_low) >= 1.0e-10 AND abs(v_high) >= 1.0e-10 THEN
+        v_range_pct := (v_current - v_low) / (v_high - v_low) * 100.0;
+        v_from_high := (v_high - v_current) / v_high * 100.0;
+    END IF;
+
+    IF p_nav_price IS NOT NULL AND abs(p_nav_price) >= 1.0e-10 AND v_current IS NOT NULL THEN
+        v_premium := (v_current - p_nav_price) / p_nav_price * 100.0;
+    END IF;
+
+    RETURN QUERY SELECT
+        v_rsi, v_ma_50, v_ma_200, v_pv_50, v_pv_200, v_ma_cross, v_trend,
+        v_high, v_low, v_range_pct, v_from_high, v_premium;
+END;
+$$;
+
 SET check_function_bodies = on;
