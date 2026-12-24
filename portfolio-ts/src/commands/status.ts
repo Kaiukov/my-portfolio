@@ -7,6 +7,8 @@ export interface StatusData {
   portfolio_value: number | null;
   /** Net contributed capital (deposits − withdrawals), NOT gross invested */
   total_invested: number | null;
+  /** Gross contributed capital: total deposits only, unaffected by withdrawals */
+  gross_invested: number | null;
   deposits: number;
   withdrawals: number;
   income: number;
@@ -49,6 +51,7 @@ export async function getStatus(asOfDate?: string): Promise<StatusData> {
       end_date: null,
       portfolio_value: null,
       total_invested: null,
+      gross_invested: null,
       deposits: 0,
       withdrawals: 0,
       income: 0,
@@ -70,6 +73,7 @@ export async function getStatus(asOfDate?: string): Promise<StatusData> {
     end_date: row["end_date"] != null ? String(row["end_date"]) : null,
     portfolio_value: numOrNull(row["portfolio_value"]),
     total_invested: numOrNull(row["total_invested"]),
+    gross_invested: numOrNull(row["gross_invested"]),
     deposits: num(row["deposits"]),
     withdrawals: num(row["withdrawals"]),
     income: num(row["income"]),

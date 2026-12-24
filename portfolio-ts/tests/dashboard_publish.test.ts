@@ -22,6 +22,7 @@ const snapshot: DashboardSnapshot = {
     end_date: "2026-06-03",
     portfolio_value: 42500.12,
     total_invested: 38000.0,
+    gross_invested: 40000.0,
     deposits: 40000.0,
     withdrawals: 2000.0,
     income: 500.0,
