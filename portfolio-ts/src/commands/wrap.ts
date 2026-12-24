@@ -5,6 +5,12 @@ import {
   parseDate,
   validatePositiveFloat,
 } from "../validators.js";
+import { recordTransactionAudit } from "../audit.js";
+
+const AUDIT_ROW_COLUMNS =
+  `id, date, asset, action, quantity, asset_type, price, currency,
+   fees, fee_currency, exchange, data_source, account, exchange_group_id,
+   created_at, updated_at`;
 
 export interface WrapResult {
   from: { asset: string; quantity: number };
@@ -133,6 +139,14 @@ async function applyCryptoWrapConversion(params: {
     )) as { id: number }[];
 
     await tx.unsafe("SELECT refresh_daily_returns_sql($1)", [date]);
+
+    for (const id of [fromIns.id, toIns.id]) {
+      const [row] = (await tx.unsafe(
+        `SELECT ${AUDIT_ROW_COLUMNS} FROM transactions WHERE id = $1`,
+        [id],
+      )) as Record<string, unknown>[];
+      await recordTransactionAudit(tx, { operation: "create", transactionId: id, after: row });
+    }
 
     return { fromId: fromIns.id, toId: toIns.id };
   });

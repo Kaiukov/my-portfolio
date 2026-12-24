@@ -15,6 +15,7 @@ import { getDecomposition } from "../commands/decomposition.js";
 import { getPerformance } from "../commands/performance.js";
 import { getMwr } from "../commands/mwr.js";
 import { getTransactions } from "../commands/transactions.js";
+import { getTransactionLog, clampTransactionLogLimit } from "../commands/transaction_log.js";
 import { getReport } from "../commands/report.js";
 import { getHealth } from "../commands/health.js";
 import { verifyPrices } from "../commands/verify_prices.js";
@@ -237,6 +238,15 @@ export async function dispatchRead(
       const { data, total } = await getTransactions(limit, offset, startDate, endDate);
       const pagination = buildPagination(limit, offset, total);
       return success("transactions", data, data.length, pagination);
+    }
+
+    if (toolName === "transaction_log") {
+      const limit = clampTransactionLogLimit(intField(args, "limit"));
+      const offset = Math.max(0, intField(args, "offset") ?? 0);
+      const transactionId = intField(args, "transaction_id", "transactionId", "transaction-id");
+      const { data, total } = await getTransactionLog(limit, offset, transactionId);
+      const pagination = buildPagination(limit, offset, total);
+      return success("transaction_log", data, data.length, pagination);
     }
 
     if (toolName === "report") {

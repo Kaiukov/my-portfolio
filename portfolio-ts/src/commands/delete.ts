@@ -1,6 +1,7 @@
 import { query, querySingle } from "../db.js";
 import { runTx } from "../tx.js";
 import { NotFoundError, ValidationError, validatePositiveInt } from "../validators.js";
+import { recordTransactionAudit } from "../audit.js";
 
 export interface DeleteDryRunRow {
   id: number;
@@ -119,11 +120,18 @@ export async function deleteTransaction(
         const deletedRows = (await tx.unsafe(
           `DELETE FROM transactions
            WHERE exchange_group_id = $1
-           RETURNING id`,
+           RETURNING *`,
           [groupId],
-        )) as { id: number }[];
+        )) as Record<string, unknown>[];
+        for (const row of deletedRows) {
+          await recordTransactionAudit(tx, {
+            operation: "delete",
+            transactionId: Number(row["id"]),
+            before: row,
+          });
+        }
         await tx.unsafe("SELECT refresh_daily_returns_sql($1)", [transDate]);
-        return deletedRows.map((r) => r.id);
+        return deletedRows.map((r) => Number(r["id"]));
       });
       return { deleted_ids: removed, recalculated: true };
     }
@@ -139,7 +147,17 @@ export async function deleteTransaction(
 
   // Non-exchange transactions: single-row delete (existing behaviour)
   await runTx(async (tx: { unsafe: typeof query }) => {
-    await tx.unsafe("DELETE FROM transactions WHERE id = $1", [transId]);
+    const deletedRows = (await tx.unsafe(
+      "DELETE FROM transactions WHERE id = $1 RETURNING *",
+      [transId],
+    )) as Record<string, unknown>[];
+    for (const row of deletedRows) {
+      await recordTransactionAudit(tx, {
+        operation: "delete",
+        transactionId: Number(row["id"]),
+        before: row,
+      });
+    }
     await tx.unsafe("SELECT refresh_daily_returns_sql($1)", [transDate]);
   });
 

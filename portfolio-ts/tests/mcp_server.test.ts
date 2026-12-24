@@ -9,21 +9,22 @@ describe("portfolio MCP server", () => {
     expect(mod.MCP_READ_TOOLS).toContain("status");
     expect(mod.MCP_WRITE_TOOLS).toContain("split");
     expect(mod.MCP_WRITE_TOOLS).toContain("exchange_currency");
-    expect(mod.MCP_READ_TOOLS.length).toBe(23);
+    expect(mod.MCP_READ_TOOLS.length).toBe(24);
     expect(mod.MCP_WRITE_TOOLS.length).toBe(7);
   });
 
-  test("tools/list returns exactly 30 tools (23 read + 7 write)", async () => {
+  test("tools/list returns exactly 31 tools (24 read + 7 write)", async () => {
     const mod = await import("../src/mcp/server.js");
 
     const total = mod.MCP_READ_TOOLS.length + mod.MCP_WRITE_TOOLS.length;
-    expect(total).toBe(30);
+    expect(total).toBe(31);
 
     // Verify all expected read tools are present
     const expectedRead = [
       "status", "summary", "cash", "cash_drag", "currency_exposure",
       "income", "realized_gains", "allocation", "rebalance", "concentration",
       "diversification", "decomposition", "performance", "mwr", "transactions",
+      "transaction_log",
       "report", "health", "verify_prices", "widget", "asset_metadata",
       "projection", "withdrawal", "asset_analysis",
     ];

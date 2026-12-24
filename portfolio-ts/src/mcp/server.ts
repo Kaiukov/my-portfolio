@@ -21,6 +21,7 @@ export const MCP_READ_TOOLS = [
   "performance",
   "mwr",
   "transactions",
+  "transaction_log",
   "report",
   "health",
   "verify_prices",
@@ -56,6 +57,7 @@ const ADD_TRANSACTION_SCHEMA = z
     fee_currency: z.string().optional().describe("Fee currency (alias)"),
     exchange: z.string().describe("Exchange name (e.g., FREEDOM24) — REQUIRED"),
     account: z.string().optional().describe("Account name"),
+    actor: z.string().optional().describe("Optional actor recorded in the transaction audit log"),
   });
 
 const EDIT_TRANSACTION_SCHEMA = z
@@ -80,6 +82,7 @@ const EDIT_TRANSACTION_SCHEMA = z
     dryRun: z.boolean().optional().describe("Preview changes without applying"),
     dry_run: z.boolean().optional().describe("Preview changes without applying (alias)"),
     "dry-run": z.boolean().optional().describe("Preview changes without applying (alias)"),
+    actor: z.string().optional().describe("Optional actor recorded in the transaction audit log"),
   });
 
 const DELETE_TRANSACTION_SCHEMA = z
@@ -92,6 +95,7 @@ const DELETE_TRANSACTION_SCHEMA = z
     dry_run: z.boolean().optional().describe("Preview deletion without applying (alias)"),
     "dry-run": z.boolean().optional().describe("Preview deletion without applying (alias)"),
     confirm: z.boolean().optional().describe("Confirm deletion"),
+    actor: z.string().optional().describe("Optional actor recorded in the transaction audit log"),
   });
 
 const EXCHANGE_CURRENCY_SCHEMA = z
@@ -105,6 +109,7 @@ const EXCHANGE_CURRENCY_SCHEMA = z
     to: z.string().optional().describe("Target currency/asset (alias)"),
     quantity: z.number().describe("Amount to convert"),
     rate: z.number().describe("Exchange rate"),
+    actor: z.string().optional().describe("Optional actor recorded in the transaction audit log"),
   });
 
 const WRAP_SCHEMA = z
@@ -120,6 +125,7 @@ const WRAP_SCHEMA = z
     from_quantity: z.number().optional().describe("Source quantity (alias)"),
     toQuantity: z.number().describe("Target quantity"),
     to_quantity: z.number().optional().describe("Target quantity (alias)"),
+    actor: z.string().optional().describe("Optional actor recorded in the transaction audit log"),
   });
 
 const SPLIT_SCHEMA = z
@@ -130,6 +136,7 @@ const SPLIT_SCHEMA = z
     confirm: z.boolean().describe("Confirm the split operation"),
     exchange: z.string().optional().describe("Exchange name"),
     account: z.string().optional().describe("Account name"),
+    actor: z.string().optional().describe("Optional actor recorded in the transaction audit log"),
   });
 
 const WRITE_TOOL_SCHEMAS: Record<string, z.ZodTypeAny> = {
