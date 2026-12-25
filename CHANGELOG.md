@@ -6,6 +6,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-25
+
+### Added
+- **#389** — transaction audit log. New table `transaction_log` records every
+  `create` / `edit` / `delete` of a `transactions` row with the write channel
+  (`cli`, `api`, `mcp`, `internal`), an optional caller-supplied actor (CLI
+  `--actor` / `PORTFOLIO_ACTOR`, REST `X-Portfolio-Actor` header, MCP `actor`
+  argument; `NULL` when not supplied), `logged_at`, the `transaction_id` and
+  full before/after JSONB row snapshots. Entries are written inside the
+  existing write transaction of add/edit/delete/exchange/wrap/split/staking
+  reward, so a rollback leaves no log row and a commit always has one.
+  Read-only access goes through one shared reader exposed on all three
+  interfaces: CLI `transaction_log`, REST `GET /transaction_log` and MCP tool
+  `transaction_log` (newest first, `limit` up to 200, `offset`, optional
+  `transaction_id`).
+- **#358** — `gross_invested` in `portfolio_status_sql()` and `status`:
+  gross contributed capital = all `DEPOSIT` amounts, unaffected by
+  withdrawals. `total_invested` keeps its net (deposits - withdrawals)
+  meaning.
+
+### Changed
+- **#358** — `portfolio_status_sql()` return type gains `gross_invested`;
+  the function is dropped by its `DATE` signature and re-created so the new
+  shape applies on existing databases via `portfolio init`.
+
 ### Fixed
 - **#378 §2** — `portfolio_decomposition_sql` double-counted BUY/SELL trade fees. FIFO already nets
   them into cost basis / realized proceeds, but the function also subtracted the whole status fee
@@ -117,6 +142,7 @@ and MCP-hardening bug-fix batch validated against the dev PostgreSQL instance.
   `Date` assertions, and gated fixture-dependent projection/withdrawal DB tests
   behind `PORTFOLIO_TEST_FIXTURE_DB` for a deterministic suite.
 
-[Unreleased]: https://github.com/Kaiukov/my-portfolio/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/Kaiukov/my-portfolio/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/Kaiukov/my-portfolio/compare/v0.11.0...v0.12.0
 [0.10.0]: https://github.com/Kaiukov/my-portfolio/compare/v0.8.0...v0.10.0
 [0.8.0]: https://github.com/Kaiukov/my-portfolio/releases/tag/v0.8.0
