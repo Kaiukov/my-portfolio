@@ -82,6 +82,35 @@ describe("getStatus", () => {
     expect(result.as_of_date).toBe("2026-03-20");
   });
 
+  test("exposes gross_invested from SQL alongside net total_invested (#358)", async () => {
+    mockQuerySingle.mockResolvedValue({
+      transactions_count: 42,
+      start_date: "2024-01-15",
+      end_date: "2026-03-20",
+      portfolio_value: 125000.50,
+      total_invested: 85000,
+      gross_invested: 100000,
+      deposits: 100000,
+      withdrawals: 15000,
+      income: 2500,
+      fees: 120,
+      taxes: 50,
+      total_gain: 40000.50,
+      total_gain_pct: 47.06,
+      cost_basis: 60000,
+      realized_gain: 5000,
+      unrealized_gain: 35000.50,
+      total_profit: 40000.50,
+      as_of_date: "2026-03-20",
+    });
+
+    const { getStatus } = await import("../src/commands/status.js");
+    const result = await getStatus();
+
+    expect(result.gross_invested).toBe(100000);
+    expect(result.total_invested).toBe(85000);
+  });
+
   test("handles empty database gracefully", async () => {
     mockQuerySingle.mockResolvedValue(null);
 

@@ -855,6 +855,7 @@ $$;
 -- fees includes: standalone FEE action quantity + fees column from BUY/SELL/all transactions.
 -- portfolio_value comes from portfolio_value_asof_sql() — the single canonical valuation source.
 -- FIFO metrics (cost_basis/reward/unrealized) are computed as-of the same date.
+DROP FUNCTION IF EXISTS portfolio_status_sql(DATE) CASCADE;
 DROP FUNCTION IF EXISTS portfolio_status_sql();
 CREATE OR REPLACE FUNCTION portfolio_status_sql(p_as_of_date DATE DEFAULT CURRENT_DATE)
 RETURNS TABLE (
@@ -863,6 +864,7 @@ RETURNS TABLE (
     end_date              TEXT,
     portfolio_value       DOUBLE PRECISION,
     total_invested        DOUBLE PRECISION,       -- net contributed capital (deposits - withdrawals), NOT gross invested
+    gross_invested        DOUBLE PRECISION,       -- gross contributed capital: all DEPOSIT amounts, unaffected by withdrawals
     deposits              DOUBLE PRECISION,
     withdrawals           DOUBLE PRECISION,
     income                DOUBLE PRECISION,
@@ -917,8 +919,10 @@ AS $$
         a.end_date,
         v.portfolio_value,
         -- total_invested = net contributed capital (deposits - withdrawals), NOT gross invested.
+        -- gross_invested = total deposits only (gross contributed capital), unaffected by withdrawals.
         -- total_gain = portfolio_value - total_invested; total_gain and total_gain_pct are NULL when deposits <= withdrawals.
         a.deposits - a.withdrawals                                      AS total_invested,
+        a.deposits                                                      AS gross_invested,
         a.deposits,
         a.withdrawals,
         a.income,
