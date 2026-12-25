@@ -5,6 +5,7 @@ import { mcpSessionRegistry } from "./mcp_session_registry.js";
 import { dispatchRead } from "../adapters/read_shared.js";
 import { ValidationError } from "../validators.js";
 import { resolveWriteHandlers, toWriteErrorEnvelope, type WriteHandlers } from "../adapters/shared.js";
+import { runWithAuditContext } from "../audit.js";
 
 type RequestContext = {
   ready?: () => Promise<ReadyRouteResult> | ReadyRouteResult;
@@ -63,6 +64,7 @@ export const ROUTES: Record<string, Handler> = {
   "/withdrawal": async (p) => dispatchRead("withdrawal", argsFromSearchParams(p)),
   "/asset_analysis": async (p) => dispatchRead("asset_analysis", argsFromSearchParams(p)),
   "/transactions": async (p) => dispatchRead("transactions", argsFromSearchParams(p)),
+  "/transaction_log": async (p) => dispatchRead("transaction_log", argsFromSearchParams(p)),
   "/report": async (p) => dispatchRead("report", argsFromSearchParams(p)),
 };
 
@@ -279,6 +281,16 @@ async function handleMcpHttpRequest(req: Request): Promise<Response> {
 }
 
 export async function handleRequest(req: Request, ctx: RequestContext = {}): Promise<Response> {
+  // REST writes are audited with channel "api" and the optional caller-supplied
+  // actor header. MCP over HTTP re-enters through mcpWrite, which sets its own
+  // channel ("mcp").
+  return runWithAuditContext(
+    { channel: "api", actor: req.headers.get("x-portfolio-actor") },
+    () => handleRequestInContext(req, ctx),
+  );
+}
+
+async function handleRequestInContext(req: Request, ctx: RequestContext): Promise<Response> {
   const url = new URL(req.url);
   const path = url.pathname;
   const corsOrigin = ctx.corsOrigin;

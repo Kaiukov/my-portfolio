@@ -1,6 +1,7 @@
 import { success, error, type Envelope } from "../response.js";
 import { ValidationError } from "../validators.js";
 import { resolveWriteHandlers, toWriteErrorEnvelope, type WriteHandlers } from "../adapters/shared.js";
+import { runWithAuditContext } from "../audit.js";
 
 type JsonObject = Record<string, unknown>;
 
@@ -73,6 +74,19 @@ export async function mcpWrite(
   toolName: string,
   args: JsonObject,
   ctx: McpWriteContext = {},
+): Promise<Envelope> {
+  // Every MCP write is audited with channel "mcp" and the optional actor the
+  // caller passed in the tool arguments.
+  return runWithAuditContext(
+    { channel: "mcp", actor: strField(args, "actor") ?? null },
+    () => mcpWriteInContext(toolName, args, ctx),
+  );
+}
+
+async function mcpWriteInContext(
+  toolName: string,
+  args: JsonObject,
+  ctx: McpWriteContext,
 ): Promise<Envelope> {
   const write = resolveWriteHandlers(ctx.write);
 

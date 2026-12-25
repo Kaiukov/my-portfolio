@@ -37,6 +37,7 @@ import { syncOnce, syncLoop, parseInterval, DEFAULT_SYNC_INTERVAL_MS } from "./c
 import { createApiServer } from "./api/server.js";
 import { ValidationError, NotFoundError, PriceUnavailableError } from "./validators.js";
 import { close } from "./db.js";
+import { runWithAuditContext } from "./audit.js";
 
 const HELP_TEXT = `
 Portfolio tracking with TypeScript/Bun.
@@ -47,6 +48,7 @@ Usage:
 Commands:
   status          Current portfolio status snapshot (--as-of-date YYYY-MM-DD, --include-dust)
   transactions    Paginated transaction list
+  transaction_log Read-only audit log of transaction writes (--limit N, --offset N, --transaction-id ID)
   add             Add a transaction and recalculate
   edit            Edit an existing transaction and recalculate
   delete          Delete a transaction and recalculate
@@ -172,7 +174,18 @@ function bool(flags: Map<string, FlagValue>, key: string): boolean {
 export async function dispatch(argv: string[]): Promise<void> {
   const { command, flags } = parseArgs(argv);
   const normalizedCommand = normalizeCommandName(command);
+  // CLI writes are audited with channel "cli" and an optional actor
+  // (--actor or PORTFOLIO_ACTOR); it stays NULL when neither is set.
+  const actor = str(flags, "actor") ?? process.env.PORTFOLIO_ACTOR ?? null;
+  return runWithAuditContext({ channel: "cli", actor }, () =>
+    dispatchCommand(normalizedCommand, flags, argv));
+}
 
+async function dispatchCommand(
+  normalizedCommand: string,
+  flags: Map<string, FlagValue>,
+  argv: string[],
+): Promise<void> {
   switch (normalizedCommand) {
     case "help": {
       console.log(HELP_TEXT);
@@ -219,6 +232,31 @@ export async function dispatch(argv: string[]): Promise<void> {
       const endDate = str(flags, "end-date") ?? str(flags, "end_date");
       if (endDate !== undefined) args["end_date"] = endDate;
       const env = await dispatchRead("transactions", args);
+      console.log(JSON.stringify(env, null, 2));
+      return;
+    }
+
+    case "transaction_log": {
+      const args: Record<string, unknown> = {};
+      const limit = int(flags, "limit");
+      if (limit !== undefined) {
+        if (!Number.isFinite(limit) || limit <= 0) {
+          console.log(JSON.stringify(error("transaction_log", "VALIDATION_ERROR", "--limit must be a positive number"), null, 2));
+          process.exit(1);
+        }
+        args["limit"] = limit;
+      }
+      const offset = int(flags, "offset");
+      if (offset !== undefined) {
+        if (!Number.isFinite(offset) || offset < 0) {
+          console.log(JSON.stringify(error("transaction_log", "VALIDATION_ERROR", "--offset must be a non-negative number"), null, 2));
+          process.exit(1);
+        }
+        args["offset"] = offset;
+      }
+      const transactionId = int(flags, "transaction-id") ?? int(flags, "transaction_id");
+      if (transactionId !== undefined) args["transaction_id"] = transactionId;
+      const env = await dispatchRead("transaction_log", args);
       console.log(JSON.stringify(env, null, 2));
       return;
     }
@@ -1273,7 +1311,8 @@ export async function dispatch(argv: string[]): Promise<void> {
     }
 
     default: {
-      const envelope = error(command, "UNKNOWN_COMMAND", `Unknown command: ${command}`);
+      const rawCommand = argv[2] ?? "";
+      const envelope = error(rawCommand, "UNKNOWN_COMMAND", `Unknown command: ${rawCommand}`);
       console.log(JSON.stringify(envelope, null, 2));
       process.exit(1);
     }

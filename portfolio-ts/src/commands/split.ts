@@ -6,6 +6,7 @@ import {
   validatePositiveFloat,
 } from "../validators.js";
 import { parseRow, type TransactionRow } from "./transactions.js";
+import { recordTransactionAudit } from "../audit.js";
 
 export interface SplitResult {
   transaction: TransactionRow;
@@ -70,10 +71,12 @@ export async function applySplit(params: {
 
     const [row] = (await tx.unsafe(
       `SELECT id, date, asset, action, quantity, asset_type, price, currency,
-              fees, fee_currency, exchange, data_source, account, created_at, updated_at
+              fees, fee_currency, exchange, data_source, account, exchange_group_id,
+              created_at, updated_at
        FROM transactions WHERE id = $1`,
       [transId],
     )) as Record<string, unknown>[];
+    await recordTransactionAudit(tx, { operation: "create", transactionId: transId, after: row });
     return row;
   });
 

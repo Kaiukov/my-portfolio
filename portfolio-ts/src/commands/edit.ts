@@ -14,6 +14,7 @@ import {
   isStablecoin,
 } from "../validators.js";
 import { parseRow, type TransactionRow } from "./transactions.js";
+import { recordTransactionAudit } from "../audit.js";
 
 export interface EditChanges {
   dateStr?: string;
@@ -187,6 +188,15 @@ export async function editTransaction(
     )) as { asset_type: string }[];
     const assetType = atRow?.asset_type ?? newAssetType;
 
+    // Full row before the update, for the audit snapshot.
+    const [beforeRow] = (await tx.unsafe(
+      `SELECT id, date, asset, action, quantity, asset_type, price, currency,
+              fees, fee_currency, exchange, data_source, account, exchange_group_id,
+              created_at, updated_at
+       FROM transactions WHERE id = $1`,
+      [transId],
+    )) as Record<string, unknown>[];
+
     const newFees = changes.fees !== undefined ? changes.fees : existing.fees;
     const newFeeCurrency = changes.feeCurrency !== undefined ? changes.feeCurrency : existing.fee_currency;
 
@@ -197,7 +207,8 @@ export async function editTransaction(
          exchange = $10, data_source = $11, account = $12, updated_at = NOW()
        WHERE id = $13
        RETURNING id, date, asset, action, quantity, asset_type, price, currency,
-                 fees, fee_currency, exchange, data_source, account, created_at, updated_at`,
+                 fees, fee_currency, exchange, data_source, account, exchange_group_id,
+                 created_at, updated_at`,
       [
         newDate,
         newAsset,
@@ -216,6 +227,14 @@ export async function editTransaction(
     )) as Record<string, unknown>[];
 
     await tx.unsafe("SELECT refresh_daily_returns_sql($1)", [fromDate]);
+
+    await recordTransactionAudit(tx, {
+      operation: "edit",
+      transactionId: transId,
+      before: beforeRow ?? (existing as unknown as Record<string, unknown>),
+      after: updRow,
+    });
+
     return updRow;
   });
 
